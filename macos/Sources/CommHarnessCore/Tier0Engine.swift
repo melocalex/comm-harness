@@ -199,10 +199,15 @@ public final class Tier0Engine: @unchecked Sendable {
 
     private func detectCallout(in window: [WindowMessage]) -> Bool {
         let patterns = [
+            // PT-BR
             "não gostei", "nao gostei", "inaceitável", "inaceitavel", "absurdo", "falta de respeito",
             "passou dos limites", "muito ríspido", "muito rispido", "reclamação", "reclamacao",
+            // EN
             "unacceptable", "disrespectful", "out of line", "crossed a line", "calm down", "not okay",
-            "harsh", "complaint", "please stop"
+            "harsh", "complaint", "please stop",
+            // ES
+            "no me gustó", "no me gusto", "inaceptable", "falta de respeto", "te pasaste",
+            "fuera de lugar", "cálmate", "calmate", "por favor para", "muy brusco", "queja"
         ]
         for msg in window.suffix(6) where msg.who != "me" {
             let norm = SecondBrainRAG.normalize(msg.text)
@@ -215,7 +220,11 @@ public final class Tier0Engine: @unchecked Sendable {
 
     private func estimateHeat(window: [WindowMessage], draft: String, calloutActive: Bool) -> ConversationHeat {
         if calloutActive { return .heated }
-        let heatedDraftSignals = ["ridículo", "ridiculo", "absurdo", "palhaçada", "palhacada", "idiota", "burro", "bullshit", "ridiculous", "stupid", "wtf", "ffs"]
+        let heatedDraftSignals = [
+            "ridículo", "ridiculo", "absurdo", "palhaçada", "palhacada", "idiota", "burro",
+            "bullshit", "ridiculous", "stupid", "wtf", "ffs",
+            "tontería", "tonteria", "estúpido", "estupido", "basura", "payasada", "imbécil", "imbecil"
+        ]
         let normDraft = SecondBrainRAG.normalize(draft)
         if heatedDraftSignals.contains(where: { normDraft.contains(SecondBrainRAG.normalize($0)) }) {
             return .heated
@@ -229,12 +238,18 @@ public final class Tier0Engine: @unchecked Sendable {
 
     private func detectDecisionPressure(in window: [WindowMessage]) -> Bool {
         let pressurePhrases = [
+            // PT-BR
             "preciso saber agora", "preciso de uma resposta hoje", "me confirma agora", "pode confirmar agora",
             "fechamos agora", "consegue fechar hoje", "até hoje", "ate hoje", "urgente", "decisão agora", "decisao agora",
             "me diz sim ou não", "sim ou nao", "consegue entregar", "promete", "topa fechar",
+            // EN
             "need an answer now", "need to know today", "can you confirm right now", "yes or no",
             "can you commit", "sign off today", "asap", "before eod", "right away", "on the spot",
-            "approve now", "need your decision", "by end of day"
+            "approve now", "need your decision", "by end of day",
+            // ES
+            "necesito saber ahora", "necesito respuesta hoy", "confírmame ahora", "confirmame ahora",
+            "cerramos hoy", "puedes confirmar ya", "sí o no", "si o no", "antes de hoy",
+            "lo antes posible", "puedes comprometerte", "necesito tu decisión", "necesito tu decision", "para hoy mismo"
         ]
         for msg in window.suffix(4) where msg.who != "me" {
             let norm = SecondBrainRAG.normalize(msg.text)
@@ -247,10 +262,15 @@ public final class Tier0Engine: @unchecked Sendable {
 
     private func detectPrematureCommitment(in draft: String) -> Bool {
         let commitPhrases = [
+            // PT-BR
             "pode deixar que eu faço", "pode deixar que faco", "fechado, entrego", "eu garanto",
             "sim, faço hoje", "sim faco hoje", "aceito o valor", "pode contar comigo amanhã", "fechado então",
+            // EN
             "deal, i'll do it", "i promise", "i guarantee", "yes i'll ship it today", "count me in for sure",
-            "i accept", "we'll have it done tonight", "sure, i can commit"
+            "i accept", "we'll have it done tonight", "sure, i can commit",
+            // ES
+            "trato hecho", "te lo garantizo", "te prometo", "sí, lo entrego hoy", "si, lo entrego hoy",
+            "cuenta conmigo mañana", "acepto el precio", "lo tengo listo esta noche", "me comprometo hoy"
         ]
         let norm = SecondBrainRAG.normalize(draft)
         return commitPhrases.contains(where: { norm.contains(SecondBrainRAG.normalize($0)) })

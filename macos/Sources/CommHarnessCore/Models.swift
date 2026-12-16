@@ -817,7 +817,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         vaultPath: String = AppConfig.defaultVaultPath,
         bridgePort: UInt16 = 48123,
         bridgeToken: String = AppConfig.generateToken(),
-        userLanguageHint: String = "pt-BR, en"
+        userLanguageHint: String = "pt-BR, en, es"
     ) {
         self.provider = provider
         self.apiKey = apiKey

@@ -310,7 +310,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func triggerScreenReadNow() async {
         do {
-            let ocr = try await screenAdapter.captureAndReadWindow(windowID: nil)
+            let profiles = await engine.listProfiles()
+            let ocr = try await screenAdapter.captureAndReadWindow(windowID: nil, knownProfiles: profiles)
             viewModel?.lastScreenOCR = ocr
             viewModel?.selectedTab = 0
             openWorkspaceWindow()

@@ -155,8 +155,8 @@ public struct LLMRouter: Sendable {
         You rewrite a person's chat message before they hit send.
         CRITICAL ANTI-ROBOTIC RULES:
         - NEVER sound like an AI, PR team, therapist, or corporate customer support.
-        - FORBIDDEN clichés: "I understand your frustration", "Hope this helps", "Let's align", "Appreciate your patience", "Moving forward", "Compreendo sua frustração", "Espero que isso ajude", "Agradeço a compreensão".
-        - Match the EXACT language of the user's draft (Portuguese pt-BR or English).
+        - FORBIDDEN clichés: "I understand your frustration", "Hope this helps", "Let's align", "Appreciate your patience", "Moving forward", "Compreendo sua frustração", "Espero que isso ajude", "Agradeço a compreensão", "Entiendo tu frustración", "Espero que esto te ayude", "Quedo a tu entera disposición".
+        - Match the EXACT language of the user's draft (Portuguese pt-BR, English, or Spanish).
         - Match the user's natural brevity and casing (if they write short lowercase Slack messages, keep it short and natural).
         - NEVER flip their position, NEVER add fake apologies, NEVER add filler or em-dash prose.
         - Preserve any placeholder tokens like [P1], [EMAIL_1] untouched.
@@ -238,7 +238,7 @@ public struct LLMRouter: Sendable {
         let systemPrompt = """
         You are the user's grounded Second Brain decision partner.
         Remember: WAITING or DOING NOTHING is always a legitimate, smart option when put on the spot.
-        Never sound robotic or preachy. Match the user's language (pt-BR or en).
+        Never sound robotic or preachy. Match the user's language (pt-BR, en, or es).
         Return ONLY valid JSON:
         {"recommended_choice": "act_now"|"wait"|"no_action", "short_reason": "1 crisp human sentence", "act_now_draft": "optional crisp human reply or null", "wait_reply_draft": "natural human buy-time reply", "suggested_wait_minutes": int}
         """

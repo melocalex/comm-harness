@@ -37,6 +37,12 @@
       "asap",
       "before eod",
       "approve now",
+      "necesito saber ahora",
+      "confirmame ahora",
+      "cerramos hoy",
+      "si o no",
+      "para hoy mismo",
+      "puedes comprometerte",
     ];
     const incoming = (windowMessages || []).slice(-4).filter((m) => m.who !== "me");
     return incoming.some((m) => {
@@ -137,10 +143,16 @@
         ? {
             detected: true,
             prompt: stealthMode ? "Defer or buy time?" : "Waiting is an option — buy time or park this.",
-            waitReplyOption:
-              normalize(text).includes("nao") || normalize(text).includes("voce")
-                ? "Deixa eu olhar com calma e te retorno já."
-                : "Let me look this over and get back to you shortly.",
+            waitReplyOption: (() => {
+              const n = normalize(text + " " + (windowMessages || []).map((m) => m.text).join(" "));
+              if (n.includes("nao") || n.includes("voce") || n.includes("fechamos")) {
+                return "Deixa eu olhar com calma e te retorno já.";
+              }
+              if (n.includes("necesito") || n.includes("puedes") || n.includes("hoy") || n.includes("manana") || n.includes("cerramos")) {
+                return "Déjame revisarlo con calma y te confirmo en un rato.";
+              }
+              return "Let me look this over and get back to you shortly.";
+            })(),
             suggestedWaitMinutes: 60,
           }
         : null,

@@ -32,7 +32,18 @@ public enum RewriteValidator {
         "vamos alinhar nossas expectativas",
         "fico a disposicao para quaisquer esclarecimentos",
         "sem mais para o momento",
-        "gostaria de expressar"
+        "gostaria de expressar",
+        // Spanish AI/PR-slop
+        "entiendo tu frustracion",
+        "comprendo tu frustracion",
+        "gracias por traer esto a mi atencion",
+        "espero que esto te ayude",
+        "espero que esto ayude",
+        "quedo a tu entera disposicion",
+        "quedo a disposicion para cualquier duda",
+        "alineemos nuestras expectativas",
+        "agradecemos tu paciencia",
+        "no dudes en contactarme"
     ]
 
     public static func validate(

@@ -17,11 +17,14 @@ public struct ScreenOCRResult: Sendable {
     public let windowTitle: String
     public let platform: ChatPlatform
     public let rawText: String
+    public let layout: ParsedScreenLayout
     public let messages: [WindowMessage]
+    public let draftText: String
     public let ocrLatencyMs: Int
 }
 
-/// On-device screen reader using macOS ScreenCaptureKit + Apple Vision OCR (pt-BR + en-US).
+/// On-device screen reader using macOS ScreenCaptureKit + Apple Vision OCR (pt-BR + en-US + es-ES)
+/// paired with spatial bounding-box layout parsing (ignores sidebars, extracts header/speakers/me-vs-them/draft).
 /// Pixels stay strictly in RAM and are discarded immediately after OCR; nothing is saved to disk or sent to cloud.
 public final class ScreenVisionAdapter: @unchecked Sendable {
     public init() {}
@@ -75,13 +78,16 @@ public final class ScreenVisionAdapter: @unchecked Sendable {
         }
     }
 
-    /// Captures a specific window (or the first visible chat/browser window if `windowID == nil`) and runs on-device Apple Vision OCR.
-    public func captureAndReadWindow(windowID: CGWindowID? = nil) async throws -> ScreenOCRResult {
+    /// Captures a specific window (or frontmost chat/browser window if `windowID == nil`) and runs on-device Vision OCR + spatial parsing.
+    public func captureAndReadWindow(
+        windowID: CGWindowID? = nil,
+        knownProfiles: [AudienceProfile] = []
+    ) async throws -> ScreenOCRResult {
         guard isScreenRecordingGranted() else {
             throw NSError(
                 domain: "CommHarness.ScreenVision",
                 code: 403,
-                userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission is not granted yet. Click 'Open Screen Recording Settings' in Settings."]
+                userInfo: [NSLocalizedDescriptionKey: "Screen Recording permission is not granted yet. Click 'Open Settings' next to Screen Recording."]
             )
         }
 
@@ -118,46 +124,72 @@ public final class ScreenVisionAdapter: @unchecked Sendable {
 
         let start = CFAbsoluteTimeGetCurrent()
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        let lines = try recognizeText(in: cgImage)
-        let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - start) * 1000).rounded())
-
         let appName = window.owningApplication?.applicationName ?? "App"
         let title = (window.title ?? appName).trimmingCharacters(in: .whitespacesAndNewlines)
         let platform = inferPlatform(appName: appName, title: title)
-        let parsedMessages = parseChatLines(lines)
 
-        return ScreenOCRResult(
+        let res = try readCGImage(
+            cgImage,
             appName: appName,
             windowTitle: title.isEmpty ? appName : title,
             platform: platform,
-            rawText: lines.joined(separator: "\n"),
-            messages: parsedMessages,
+            knownProfiles: knownProfiles,
+            startedAt: start
+        )
+        return res
+    }
+
+    /// Runs on-device Vision OCR (pt-BR, en-US, es-ES) + Spatial Layout Parsing on any in-memory CGImage.
+    public func readCGImage(
+        _ cgImage: CGImage,
+        appName: String,
+        windowTitle: String,
+        platform: ChatPlatform,
+        knownProfiles: [AudienceProfile] = [],
+        startedAt: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    ) throws -> ScreenOCRResult {
+        let boxes = try recognizeBoxes(in: cgImage)
+        let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - startedAt) * 1000).rounded())
+        let layout = ScreenLayoutParser.parse(
+            boxes: boxes,
+            platform: platform,
+            windowTitle: windowTitle,
+            knownProfiles: knownProfiles
+        )
+        return ScreenOCRResult(
+            appName: appName,
+            windowTitle: layout.detectedRoomTitle,
+            platform: platform,
+            rawText: boxes.map(\.text).joined(separator: "\n"),
+            layout: layout,
+            messages: layout.messages,
+            draftText: layout.draftText,
             ocrLatencyMs: elapsedMs
         )
     }
 
-    private func recognizeText(in image: CGImage) throws -> [String] {
+    private func recognizeBoxes(in image: CGImage) throws -> [OCRBox] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["pt-BR", "en-US"]
+        request.recognitionLanguages = ["pt-BR", "en-US", "es-ES"]
         request.usesLanguageCorrection = true
 
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try handler.perform([request])
 
         guard let observations = request.results else { return [] }
-        // Vision coordinates have origin at bottom-left; sort top-to-bottom (higher Y first), then left-to-right
-        let sorted = observations.sorted { a, b in
-            let dy = abs(a.boundingBox.midY - b.boundingBox.midY)
-            if dy > 0.012 {
-                return a.boundingBox.midY > b.boundingBox.midY
-            }
-            return a.boundingBox.minX < b.boundingBox.minX
+        return observations.compactMap { obs in
+            guard let text = obs.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return nil }
+            let rect = obs.boundingBox
+            return OCRBox(
+                text: text,
+                x: Double(rect.origin.x),
+                y: Double(rect.origin.y),
+                width: Double(rect.size.width),
+                height: Double(rect.size.height)
+            )
         }
-
-        return sorted.compactMap { obs in
-            obs.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { $0.count >= 2 }
     }
 
     private func inferPlatform(appName: String, title: String) -> ChatPlatform {
@@ -167,28 +199,5 @@ public final class ScreenVisionAdapter: @unchecked Sendable {
         if combined.contains("whatsapp") { return .whatsapp }
         if combined.contains("discord") { return .discord }
         return .other
-    }
-
-    /// Filters obvious UI chrome noise and turns visible OCR lines into recent WindowMessage entries.
-    private func parseChatLines(_ lines: [String]) -> [WindowMessage] {
-        let chromeNoise: Set<String> = [
-            "search", "threads", "huddles", "drafts & sent", "channels", "direct messages",
-            "type a message", "write a message", "message", "reply", "edit", "delete"
-        ]
-        let cleaned = lines.filter { line in
-            let lower = line.lowercased()
-            if chromeNoise.contains(lower) { return false }
-            if line.count < 4 { return false }
-            // Skip pure timestamps like "22:14" or "10:05 AM"
-            if line.range(of: #"^\d{1,2}:\d{2}(\s?[APap][Mm])?$"#, options: .regularExpression) != nil {
-                return false
-            }
-            return true
-        }
-
-        // Take the bottom-most visible lines (most recent messages in chat UIs)
-        return cleaned.suffix(10).map { line in
-            WindowMessage(who: "them", text: String(line.prefix(240)))
-        }
     }
 }

@@ -293,12 +293,13 @@ public actor HarnessEngine {
 
         var decisionSupport: DecisionSuggestion? = nil
         if decisionPressure && config.decisionHelperEnabled {
+            let langSample = ([request.draft] + request.window.suffix(3).map(\.text)).joined(separator: " ")
             decisionSupport = DecisionSuggestion(
                 detected: true,
                 prompt: config.stealthMode
                     ? "Defer or buy time?"
                     : "You're being put on the spot. Waiting is an option — act now, buy time, or park it.",
-                waitReplyOption: StealthCopy.defaultBuyTimeReply(draft: request.draft, audience: audience),
+                waitReplyOption: StealthCopy.defaultBuyTimeReply(draft: langSample, audience: audience),
                 suggestedWaitMinutes: 60,
                 relatedMemories: recalled
             )

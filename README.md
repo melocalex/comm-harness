@@ -4,7 +4,10 @@ A quiet, user-first pre-send communication gate, **Second Brain (portable RAG + 
 
 ## What it does
 - **Invisible on normal messages:** Zero popups and zero friction when your draft is fine.
-- **Reads the room:** Resolves who you're talking to (`work_internal`, `work_client`, `recruiting_exec`, `tech_community`, `close_friend`, `family`) with strictest-member rules for group chats, quiet-hours checks, and live conversation heat.
+- **Trilingual (PT-BR, EN, ES) native:** Room reading, decision pressure, buy-time replies, anti-robotic invariants, Second Brain RAG (accent-insensitive), and Apple Vision OCR all run natively in Portuguese, English, and Spanish.
+- **On-device Spatial Screen Reader (`⌘⇧R`):** Captures any chat/browser window in RAM via ScreenCaptureKit + Apple Vision OCR, crops out channel sidebars, separates `me` vs `them` bubbles and Slack speaker names, matches speakers against your **People & Teams Map**, and extracts your active draft — zero screenshots saved or sent to cloud.
+- **Visual Room-Reading & Screen-Reader Simulator:** Includes a pixel-realistic [Mock Slack/Telegram Simulator](simulator/mock-chat.html) (EN/PT-BR/ES) plus a live bounding-box OCR debug map inside the app's **Room Simulator** tab.
+- **People & Teams Map:** Map your boss, execs, direct teammates, other teams, and clients on Day 1 so any room where they appear automatically tightens the envelope and recalls your notes.
 - **Action vs. Wait Decision Helper ("Wait is also an option"):** Detects when a thread puts you on the spot for a quick yes/no, commitment, or deadline — offers **Act now**, **Buy Time** (a natural human reply), **Wait / Park 20m**, or **Do Nothing** (logged in your Decision Journal so you never forget it).
 - **Portable Second Brain (Offline Hybrid RAG):** Indexes your `memories.jsonl`, `decisions.jsonl`, `voice.md`, and any personal `.md`/`.txt` notes you drop into `docs/` (e.g., personal communication notes). Plain-text and portable across every Mac, Linux box, and **Android** via Syncthing, private Git, iCloud Drive, or JSON bundle export/merge.
 - **Burst Buffer (Buffer de Rajada):** First 2 quick messages send normally; on the 3rd consecutive message within 45–60s, Return adds a newline instead of sending so you combine them into one thought (`⏎⏎` sends, or condense with `⌘J`).

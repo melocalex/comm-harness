@@ -36,14 +36,23 @@ test("short *correction bypasses burst hold", () => {
   assert.equal(res.action, "pass");
 });
 
-test("decision pressure offers wait option in Portuguese and English", () => {
-  const res = fallback.evaluateOfflineFallback({
+test("decision pressure offers wait option in Portuguese, English, and Spanish", () => {
+  const pt = fallback.evaluateOfflineFallback({
     draft: "nao sei se consigo fechar hoje",
     windowMessages: [{ who: "them", text: "Preciso saber agora, fechamos agora?" }],
     stealthMode: true,
   });
-  assert.equal(res.action, "offer_wait_decision");
-  assert.equal(res.decisionSupport.detected, true);
-  assert.equal(res.presentation.chipText, "defer?");
-  assert.match(res.decisionSupport.waitReplyOption, /calma/i);
+  assert.equal(pt.action, "offer_wait_decision");
+  assert.equal(pt.decisionSupport.detected, true);
+  assert.equal(pt.presentation.chipText, "defer?");
+  assert.match(pt.decisionSupport.waitReplyOption, /calma/i);
+
+  const es = fallback.evaluateOfflineFallback({
+    draft: "no se si puedo cerrar hoy",
+    windowMessages: [{ who: "them", text: "Necesito saber ahora, cerramos hoy?" }],
+    stealthMode: true,
+  });
+  assert.equal(es.action, "offer_wait_decision");
+  assert.equal(es.decisionSupport.detected, true);
+  assert.match(es.decisionSupport.waitReplyOption, /revisarlo con calma/i);
 });

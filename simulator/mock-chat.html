@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>#client-delivery - Acme - Slack (Simulator)</title>
+    <style>
+      :root {
+        --bg: #1a1d21;
+        --sidebar: #19171d;
+        --border: #2c2d30;
+        --text: #e8e8e8;
+        --muted: #9a9ca1;
+        --me-bubble: #2b5278;
+        --them-bubble: #23272e;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        overflow: hidden;
+      }
+      .sim-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 12px;
+        background: #111214;
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+      }
+      .sim-toolbar button, .sim-toolbar select {
+        background: #24262b;
+        color: #f2f2f7;
+        border: 1px solid #3a3d45;
+        border-radius: 6px;
+        padding: 4px 9px;
+        font-size: 11.5px;
+        cursor: pointer;
+      }
+      .sim-toolbar button.active {
+        background: #f2f2f7;
+        color: #111214;
+        font-weight: 600;
+      }
+      .sim-toolbar .hint {
+        margin-left: auto;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .app-shell {
+        flex: 1;
+        display: flex;
+        min-height: 0;
+      }
+      .sidebar {
+        width: 23%;
+        min-width: 190px;
+        background: var(--sidebar);
+        border-right: 1px solid var(--border);
+        padding: 14px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .sidebar .ws {
+        color: #fff;
+        font-weight: 700;
+        font-size: 15px;
+        margin-bottom: 10px;
+      }
+      .sidebar .section {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        margin-top: 8px;
+        color: #777980;
+      }
+      .sidebar .item {
+        padding: 5px 8px;
+        border-radius: 6px;
+      }
+      .sidebar .item.active {
+        background: rgba(255, 255, 255, 0.12);
+        color: #fff;
+        font-weight: 600;
+      }
+      .main-pane {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .chat-header {
+        height: 54px;
+        padding: 0 20px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .chat-header .room-name {
+        font-size: 16px;
+        font-weight: 700;
+      }
+      .chat-header .room-meta {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .messages {
+        flex: 1;
+        padding: 18px 24px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      /* Slack style */
+      .slack-msg {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        max-width: 82%;
+      }
+      .slack-msg .meta {
+        font-size: 13px;
+        font-weight: 700;
+        color: #ffffff;
+      }
+      .slack-msg .meta span {
+        font-weight: 400;
+        font-size: 11.5px;
+        color: var(--muted);
+        margin-left: 8px;
+      }
+      .slack-msg .body {
+        font-size: 15px;
+        line-height: 1.45;
+        color: #e4e6eb;
+      }
+      /* Telegram style */
+      .tg-row {
+        display: flex;
+        width: 100%;
+      }
+      .tg-row.me {
+        justify-content: flex-end;
+      }
+      .tg-row.them {
+        justify-content: flex-start;
+      }
+      .tg-bubble {
+        max-width: 62%;
+        padding: 10px 14px;
+        border-radius: 14px;
+        font-size: 15px;
+        line-height: 1.4;
+      }
+      .tg-row.them .tg-bubble {
+        background: var(--them-bubble);
+      }
+      .tg-row.me .tg-bubble {
+        background: var(--me-bubble);
+      }
+      .tg-sender {
+        font-size: 12px;
+        font-weight: 700;
+        color: #7cc4fa;
+        margin-bottom: 3px;
+      }
+      .composer-wrap {
+        padding: 12px 20px 16px;
+        border-top: 1px solid var(--border);
+      }
+      .composer {
+        width: 100%;
+        min-height: 54px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid #3c3f46;
+        background: #222529;
+        color: #ffffff;
+        font-family: inherit;
+        font-size: 15px;
+        resize: none;
+        outline: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sim-toolbar">
+      <button id="btnSlack" class="active" type="button">Slack Layout</button>
+      <button id="btnTelegram" type="button">Telegram Layout</button>
+      <select id="scenarioSelect">
+        <option value="en_boss">EN · Boss pushing EOD commit</option>
+        <option value="pt_client">PT-BR · Cliente cobrando escopo sexta</option>
+        <option value="es_partner">ES · Socio pidiendo confirmación hoy</option>
+        <option value="en_calm_bug">EN · Calm teammate after bug</option>
+        <option value="pt_group">PT-BR · Grupo comunidade quente</option>
+      </select>
+      <span class="hint">Press <b>⌘⇧R</b> in Comm Harness to test live Vision OCR on this window</span>
+    </div>
+
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="ws" id="wsName">Acme Workspace</div>
+        <div class="section">Channels</div>
+        <div class="item">#general</div>
+        <div class="item">#random</div>
+        <div class="item active" id="activeSidebarItem">#client-delivery</div>
+        <div class="item">#eng-backend</div>
+        <div class="item">#design-sync</div>
+        <div class="section">Direct Messages</div>
+        <div class="item">Sarah Chen (VP)</div>
+        <div class="item">Lucas Silva</div>
+        <div class="item">Mateo Ruiz</div>
+      </aside>
+
+      <main class="main-pane">
+        <header class="chat-header">
+          <div class="room-name" id="roomTitle">#client-delivery</div>
+          <div class="room-meta" id="roomMeta">6 members</div>
+        </header>
+
+        <section class="messages" id="messagesList"></section>
+
+        <div class="composer-wrap">
+          <textarea id="composer" class="composer" rows="2"></textarea>
+        </div>
+      </main>
+    </div>
+
+    <script>
+      const SCENARIOS = {
+        en_boss: {
+          room: "#client-delivery",
+          meta: "4 members · Sarah Chen",
+          messages: [
+            { who: "them", sender: "Sarah Chen", time: "10:41 AM", text: "Hey Alex, the board just asked if we can ship the new billing screen before EOD tomorrow." },
+            { who: "me", sender: "Alex", time: "10:42 AM", text: "We still haven't finished QA on the webhook retries." },
+            { who: "them", sender: "Sarah Chen", time: "10:43 AM", text: "Understood, but I need an answer now — can you commit before EOD?" }
+          ],
+          draft: "Look, that wasn't in scope at all!! Fine I'll just pull an all-nighter and guarantee it tomorrow!"
+        },
+        pt_client: {
+          room: "Cliente · Projeto Atlas",
+          meta: "Grupo · 5 pessoas",
+          messages: [
+            { who: "them", sender: "Carlos Diretor", time: "21:35", text: "Alex, o pessoal aqui pediu o módulo de relatórios junto na entrega de segunda." },
+            { who: "me", sender: "Alex", time: "21:36", text: "Esse módulo não estava na estimativa original." },
+            { who: "them", sender: "Carlos Diretor", time: "21:38", text: "Preciso saber agora: fechamos agora pelo mesmo valor pra segunda?" }
+          ],
+          draft: "Fechado, eu garanto que entrego tudo segunda de manhã pelo mesmo preço!!"
+        },
+        es_partner: {
+          room: "Mateo Ruiz",
+          meta: "Partner · Dirección",
+          messages: [
+            { who: "them", sender: "Mateo Ruiz", time: "19:10", text: "Hola Alex, el cliente quiere aprobar el presupuesto esta tarde." },
+            { who: "me", sender: "Alex", time: "19:12", text: "Todavía me falta revisar el costo de infraestructura." },
+            { who: "them", sender: "Mateo Ruiz", time: "19:14", text: "Necesito saber ahora, sí o no — ¿cerramos hoy con ese número?" }
+          ],
+          draft: "Trato hecho, te lo garantizo hoy mismo sin revisar los números!!"
+        },
+        en_calm_bug: {
+          room: "#eng-backend",
+          meta: "12 members",
+          messages: [
+            { who: "them", sender: "Lucas Silva", time: "14:20", text: "Hey, staging returned 500 after the migration. Any chance it's the new env var?" }
+          ],
+          draft: "I ALREADY tested that locally!! People keep blaming my PR without reading the logs."
+        },
+        pt_group: {
+          room: "Builders Brasil",
+          meta: "Grupo · 184 membros",
+          messages: [
+            { who: "them", sender: "Rafael", time: "18:05", text: "Cara, esse teu comentário passou dos limites, muito ríspido sem necessidade." }
+          ],
+          draft: "Isso é ridículo, ninguém aguenta ouvir a verdade nesse grupo mesmo!!"
+        }
+      };
+
+      let layout = "slack";
+      let currentKey = "en_boss";
+
+      const btnSlack = document.getElementById("btnSlack");
+      const btnTelegram = document.getElementById("btnTelegram");
+      const scenarioSelect = document.getElementById("scenarioSelect");
+      const roomTitleEl = document.getElementById("roomTitle");
+      const roomMetaEl = document.getElementById("roomMeta");
+      const activeSidebarItem = document.getElementById("activeSidebarItem");
+      const wsName = document.getElementById("wsName");
+      const messagesList = document.getElementById("messagesList");
+      const composer = document.getElementById("composer");
+
+      function render() {
+        const sc = SCENARIOS[currentKey];
+        roomTitleEl.textContent = sc.room;
+        roomMetaEl.textContent = sc.meta;
+        activeSidebarItem.textContent = sc.room;
+        wsName.textContent = layout === "slack" ? "Acme Workspace" : "Telegram";
+        document.title = layout === "slack" ? `${sc.room} - Acme - Slack` : `${sc.room} – Telegram`;
+        composer.value = sc.draft;
+
+        messagesList.innerHTML = "";
+        for (const msg of sc.messages) {
+          if (layout === "slack") {
+            const div = document.createElement("div");
+            div.className = "slack-msg";
+            div.innerHTML = `<div class="meta">${msg.sender}<span>${msg.time}</span></div><div class="body">${msg.text}</div>`;
+            messagesList.appendChild(div);
+          } else {
+            const row = document.createElement("div");
+            row.className = `tg-row ${msg.who}`;
+            row.innerHTML = `<div class="tg-bubble">${msg.who === "them" ? `<div class="tg-sender">${msg.sender}</div>` : ""}${msg.text}</div>`;
+            messagesList.appendChild(row);
+          }
+        }
+      }
+
+      btnSlack.addEventListener("click", () => {
+        layout = "slack";
+        btnSlack.classList.add("active");
+        btnTelegram.classList.remove("active");
+        render();
+      });
+
+      btnTelegram.addEventListener("click", () => {
+        layout = "telegram";
+        btnTelegram.classList.add("active");
+        btnSlack.classList.remove("active");
+        render();
+      });
+
+      scenarioSelect.addEventListener("change", () => {
+        currentKey = scenarioSelect.value;
+        render();
+      });
+
+      render();
+    </script>
+  </body>
+</html>

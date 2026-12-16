@@ -144,23 +144,51 @@ public enum StealthCopy {
         }
     }
 
-    /// Natural, non-robotic "buy time" defaults when no LLM is reachable yet.
+    /// Natural, non-robotic "buy time" defaults in PT-BR, ES, or EN when no LLM is reachable yet.
     public static func defaultBuyTimeReply(draft: String, audience: AudienceProfile) -> String {
-        let isPortuguese = looksPortuguese(draft)
-        if audience.riskTier == .high {
-            return isPortuguese
+        switch detectLanguage(draft) {
+        case "pt":
+            return audience.riskTier == .high
                 ? "Deixa eu olhar isso com calma e te retorno ainda hoje/amanhã."
-                : "Let me look this over properly and get back to you shortly."
+                : "Vou pensar com calma nisso e já te respondo."
+        case "es":
+            return audience.riskTier == .high
+                ? "Déjame revisarlo con calma y te confirmo entre hoy y mañana."
+                : "Lo pienso un momento con calma y te respondo ahora."
+        default:
+            return audience.riskTier == .high
+                ? "Let me look this over properly and get back to you shortly."
+                : "Let me think on this for a bit and get back to you."
         }
-        return isPortuguese
-            ? "Vou pensar com calma nisso e já te respondo."
-            : "Let me think on this for a bit and get back to you."
+    }
+
+    public static func detectLanguage(_ text: String) -> String {
+        let norm = SecondBrainRAG.normalize(text)
+        let words = Set(norm.components(separatedBy: CharacterSet.alphanumerics.inverted))
+
+        let ptMarkers: Set<String> = [
+            "nao", "voce", "pra", "entao", "aqui", "isso", "amanha", "hoje", "obrigado",
+            "beleza", "deixa", "faco", "pode", "tambem", "comigo", "preciso", "fechamos",
+            "garanto", "entrego", "ainda", "agora", "olhar", "calma", "valor", "segunda"
+        ]
+        let esMarkers: Set<String> = [
+            "necesito", "puedes", "manana", "hoy", "gracias", "entonces", "pero", "tambien",
+            "ahora", "hacer", "hola", "vale", "listo", "estoy", "quiero", "bueno",
+            "trato", "hecho", "mismo", "garantizo", "cerramos", "revisar", "todavia",
+            "tengo", "puedo", "claro", "dale", "presupuesto", "confirmo", "costos", "falta"
+        ]
+
+        let ptScore = words.intersection(ptMarkers).count + (text.contains("ã") || text.contains("õ") || text.contains("ç") ? 2 : 0)
+        let esScore = words.intersection(esMarkers).count + (text.contains("ñ") || text.contains("¿") || text.contains("¡") ? 2 : 0)
+
+        if ptScore >= 2 && ptScore > esScore { return "pt" }
+        if esScore >= 2 && esScore > ptScore { return "es" }
+        if ptScore >= 1 && esScore == 0 { return "pt" }
+        if esScore >= 1 && ptScore == 0 { return "es" }
+        return "en"
     }
 
     public static func looksPortuguese(_ text: String) -> Bool {
-        let norm = SecondBrainRAG.normalize(text)
-        let markers = ["nao", "voce", "pra", "entao", "aqui", "isso", "amanha", "hoje", "obrigado", "beleza", "deixa", "faco", "pode", "que"]
-        let words = Set(norm.components(separatedBy: CharacterSet.alphanumerics.inverted))
-        return markers.filter { words.contains($0) }.count >= 2
+        detectLanguage(text) == "pt"
     }
 }

@@ -216,7 +216,8 @@ public struct SecondBrainRAG: Sendable {
         let norm = normalize(text)
         let stopWords: Set<String> = [
             "the", "and", "for", "with", "that", "this", "from", "are", "was", "have", "has", "not", "but", "you", "your",
-            "que", "com", "para", "uma", "por", "nao", "mais", "como", "mas", "dos", "das", "nos", "nas", "isso", "este", "esta"
+            "que", "com", "para", "uma", "por", "nao", "mais", "como", "mas", "dos", "das", "nos", "nas", "isso", "este", "esta",
+            "con", "una", "pero", "los", "las", "del", "eso", "esto", "muy", "sin", "sobre", "entre", "tambien", "todo"
         ]
         return norm
             .components(separatedBy: CharacterSet.alphanumerics.inverted)

@@ -62,7 +62,7 @@ public struct RoomScenarioPreset: Identifiable, Sendable {
         ),
         RoomScenarioPreset(
             id: "friday-scope",
-            name: "Friday night work message",
+            name: "PT · Sexta escopo",
             domain: .workClient,
             platform: .telegram,
             roomTitle: "Founder DM",
@@ -71,6 +71,18 @@ public struct RoomScenarioPreset: Identifiable, Sendable {
             ],
             draft: "Fechado, eu garanto que entrego tudo segunda de manhã pelo mesmo preço!",
             instructions: "Nunca fechar escopo ou preço no impulso. Me oferece uma resposta curta e natural pra ganhar tempo."
+        ),
+        RoomScenarioPreset(
+            id: "es-partner-urgent",
+            name: "ES · Socio urgente",
+            domain: .workClient,
+            platform: .telegram,
+            roomTitle: "Mateo Ruiz",
+            turns: [
+                SimulatedTurn(who: "them", text: "Necesito saber ahora, sí o no — ¿cerramos hoy con ese presupuesto?"),
+            ],
+            draft: "Trato hecho, te lo garantizo hoy mismo sin revisar los números!!",
+            instructions: "En español, si me presionan para confirmar presupuesto hoy, recuérdame ganar tiempo con una respuesta corta y natural."
         )
     ]
 }
@@ -115,6 +127,10 @@ public struct RoomSimulatorView: View {
                         Text("Live Screen Reader (On-Device Vision OCR · ⌘⇧R)")
                             .font(.system(size: 12, weight: .semibold))
                         Spacer()
+                        Button("Open Mock Chat") {
+                            openMockChatSimulator()
+                        }
+                        .controlSize(.small)
                         Button("Refresh Windows") {
                             Task { await loadWindows() }
                         }
@@ -148,6 +164,10 @@ public struct RoomSimulatorView: View {
                         Text(ocrSummary)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                    }
+
+                    if let lastOCR = vm.lastScreenOCR {
+                        OCRLayoutDebugView(layout: lastOCR.layout)
                     }
                 }
                 .padding(10)
@@ -432,7 +452,8 @@ public struct RoomSimulatorView: View {
         defer { isBusy = false }
         do {
             let wid: CGWindowID? = selectedWindowID == 0 ? nil : selectedWindowID
-            let res = try await vm.screenAdapter.captureAndReadWindow(windowID: wid)
+            let profiles = await vm.engine.listProfiles()
+            let res = try await vm.screenAdapter.captureAndReadWindow(windowID: wid, knownProfiles: profiles)
             vm.lastScreenOCR = res
             applyOCRResult(res)
             await runSimulation(rewriteMode: nil)
@@ -442,11 +463,34 @@ public struct RoomSimulatorView: View {
         }
     }
 
+    private func openMockChatSimulator() {
+        let candidates = [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("simulator/mock-chat.html"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("../simulator/mock-chat.html"),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Projects/comm-harness/simulator/mock-chat.html")
+        ]
+        if let url = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            NSWorkspace.shared.open(url)
+            vm.statusBanner = "Opened Mock Chat Simulator in browser. Press ⌘⇧R or 'Read Screen Now' to test Vision OCR."
+        } else {
+            vm.statusBanner = "Could not locate simulator/mock-chat.html"
+        }
+    }
+
     private func applyOCRResult(_ res: ScreenOCRResult) {
-        roomTitle = res.windowTitle
+        roomTitle = res.layout.detectedRoomTitle
         if res.platform != .other { platform = res.platform }
-        turns = res.messages.map { SimulatedTurn(who: $0.who, text: $0.text) }
-        ocrSummary = "Read \(res.appName) (\(res.windowTitle)) via on-device Vision OCR in \(res.ocrLatencyMs) ms — \(res.messages.count) lines captured in RAM."
+        turns = res.messages.map { SimulatedTurn(who: $0.who, text: ($0.sender.map { "\($0): " } ?? "") + $0.text) }
+        if !res.draftText.isEmpty {
+            draft = res.draftText
+        }
+        if let firstMatched = res.layout.matchedPeople.first {
+            domain = firstMatched.domain
+        }
+        let matchedStr = res.layout.matchedPeople.isEmpty
+            ? ""
+            : " · Matched People: \(res.layout.matchedPeople.map(\.displayName).joined(separator: ", "))"
+        ocrSummary = "Vision OCR (\(res.appName) · \(res.ocrLatencyMs) ms): \(res.messages.count) msgs, \(res.layout.ignoredSidebarCount) sidebar items ignored\(matchedStr)."
     }
 
     private func makeConvRef() -> ConversationRef {
@@ -520,5 +564,68 @@ public struct RoomSimulatorView: View {
         _ = try? await vm.engine.addMemory(mem)
         await vm.refresh()
         vm.statusBanner = "Saved room-reading instruction to portable Second Brain vault."
+    }
+}
+
+/// Visual miniature bounding-box inspector showing exactly how Spatial Vision OCR segmented the screen.
+struct OCRLayoutDebugView: View {
+    let layout: ParsedScreenLayout
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                legendDot(.green, "Header")
+                legendDot(.gray, "Sidebar ignored (\(layout.ignoredSidebarCount))")
+                legendDot(.blue, "Them")
+                legendDot(.purple, "Me")
+                legendDot(.orange, "Draft")
+                Spacer()
+                if !layout.matchedPeople.isEmpty {
+                    Text("Org Match: \(layout.matchedPeople.map(\.displayName).joined(separator: ", "))")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.black.opacity(0.18))
+                    ForEach(layout.debugRegions.prefix(60)) { reg in
+                        let rect = CGRect(
+                            x: reg.box.x * geo.size.width,
+                            y: (1.0 - reg.box.y - reg.box.height) * geo.size.height,
+                            width: max(4, reg.box.width * geo.size.width),
+                            height: max(4, reg.box.height * geo.size.height)
+                        )
+                        Rectangle()
+                            .fill(color(for: reg.zone).opacity(0.28))
+                            .overlay(Rectangle().stroke(color(for: reg.zone).opacity(0.8), lineWidth: 0.7))
+                            .frame(width: rect.width, height: rect.height)
+                            .offset(x: rect.origin.x, y: rect.origin.y)
+                    }
+                }
+            }
+            .frame(height: 110)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    private func legendDot(_ color: Color, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func color(for zone: OCRZoneKind) -> Color {
+        switch zone {
+        case .header: return .green
+        case .sidebar: return .gray
+        case .them: return .blue
+        case .me: return .purple
+        case .draft: return .orange
+        case .ignored: return .secondary
+        }
     }
 }
