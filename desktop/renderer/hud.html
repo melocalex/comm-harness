@@ -312,12 +312,21 @@
         }, 1000);
       });
 
-      // Poll live Slack Desktop active state every 1.2s
+      let lastAutoBriefKey = "";
+      // Poll live Slack Desktop active room & proactive brief from Swift daemon every 1.2s
       setInterval(async () => {
-        if (currentBrief) return;
         const res = await window.harness.call("/v1/live/active");
-        if (res.ok && res.data && res.data.active && res.data.decision) {
+        if (!res.ok || !res.data || !res.data.active) return;
+
+        if (res.data.decision && res.data.draftText) {
           renderLiveDecision(res.data.decision, res.data.roomTitle);
+        } else if (res.data.proactiveBrief) {
+          const b = res.data.proactiveBrief;
+          const key = `${b.roomTitle}::${b.summary}`;
+          if (key !== lastAutoBriefKey) {
+            lastAutoBriefKey = key;
+            renderBrief(b);
+          }
         }
       }, 1200);
     </script>

@@ -902,6 +902,7 @@ public struct LiveActiveStatus: Codable, Sendable {
     public var screenRecordingGranted: Bool
     public var keyGateRunning: Bool
     public var decision: EvaluationDecision?
+    public var proactiveBrief: ProactiveRoomBrief?
 
     public init(
         active: Bool,
@@ -911,7 +912,8 @@ public struct LiveActiveStatus: Codable, Sendable {
         accessibilityGranted: Bool = false,
         screenRecordingGranted: Bool = false,
         keyGateRunning: Bool = false,
-        decision: EvaluationDecision?
+        decision: EvaluationDecision?,
+        proactiveBrief: ProactiveRoomBrief? = nil
     ) {
         self.active = active
         self.appName = appName
@@ -921,6 +923,7 @@ public struct LiveActiveStatus: Codable, Sendable {
         self.screenRecordingGranted = screenRecordingGranted
         self.keyGateRunning = keyGateRunning
         self.decision = decision
+        self.proactiveBrief = proactiveBrief
     }
 }
 

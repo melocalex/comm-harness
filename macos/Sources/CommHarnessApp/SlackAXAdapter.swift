@@ -74,12 +74,13 @@ public final class SlackAXAdapter: @unchecked Sendable {
 
         let windowTitle = readFocusedWindowTitle(appElement: appElement) ?? frontApp.localizedName ?? "Chat"
         let draft = readFocusedInputText(appElement: appElement) ?? ""
+        let rows = readVisibleMessageRows(appElement: appElement, excludingDraft: draft)
         return AXSnapshot(
             bundleId: bundleId,
             platform: platform,
             windowTitle: windowTitle,
             draftText: draft,
-            recentRows: [],
+            recentRows: rows,
             timestamp: Date()
         )
     }
@@ -158,6 +159,50 @@ public final class SlackAXAdapter: @unchecked Sendable {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
         return value as? String
+    }
+
+    /// Walks the focused Slack/Discord AX window (bounded depth & node budget) to extract recent visible message rows.
+    private func readVisibleMessageRows(appElement: AXUIElement, excludingDraft draft: String) -> [WindowMessage] {
+        var windowRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
+              let windowRef else { return [] }
+        let root = windowRef as! AXUIElement
+
+        var collected: [String] = []
+        var visited = 0
+        let maxNodes = 220
+
+        func walk(_ el: AXUIElement, depth: Int) {
+            if depth > 9 || visited >= maxNodes || collected.count >= 40 { return }
+            visited += 1
+
+            let role = readStringAttribute(el, attribute: kAXRoleAttribute as CFString) ?? ""
+            if role == (kAXStaticTextRole as String) {
+                if let text = readStringAttribute(el, attribute: kAXValueAttribute as CFString)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   text.count >= 12,
+                   text.count <= 300,
+                   text != draft {
+                    collected.append(text)
+                }
+                return
+            }
+
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                for child in children.prefix(24) {
+                    walk(child, depth: depth + 1)
+                    if visited >= maxNodes { break }
+                }
+            }
+        }
+
+        walk(root, depth: 0)
+        // Deduplicate while keeping order, take last 6 visible lines
+        var seen = Set<String>()
+        let unique = collected.filter { seen.insert($0).inserted }
+        return unique.suffix(6).map { WindowMessage(who: "them", text: $0) }
     }
 
     private func sendKeyStroke(keyCode: CGKeyCode, flags: CGEventFlags) {

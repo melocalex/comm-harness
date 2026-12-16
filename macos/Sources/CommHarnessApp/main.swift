@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastSnapshot: AXSnapshot?
     private var lastEvaluatedDraft: String = ""
     private var lastDecision: EvaluationDecision?
+    private var lastBriefedRoomKey: String = ""
+    private var lastProactiveBrief: ProactiveRoomBrief?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // Subtle menu-bar-only app (no Dock icon)
@@ -115,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if axOk && !self.keyGate.isRunning {
                         _ = self.keyGate.start()
                     }
-                    guard let snap = self.lastSnapshot, !snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    guard let snap = self.lastSnapshot else {
                         return LiveActiveStatus(
                             active: false,
                             appName: "",
@@ -124,7 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             accessibilityGranted: axOk,
                             screenRecordingGranted: scrOk,
                             keyGateRunning: self.keyGate.isRunning,
-                            decision: nil
+                            decision: nil,
+                            proactiveBrief: self.lastProactiveBrief
                         )
                     }
                     return LiveActiveStatus(
@@ -135,7 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         accessibilityGranted: axOk,
                         screenRecordingGranted: scrOk,
                         keyGateRunning: self.keyGate.isRunning,
-                        decision: self.lastDecision
+                        decision: snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self.lastDecision,
+                        proactiveBrief: self.lastProactiveBrief
                     )
                 }
             }
@@ -290,6 +294,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func evaluateSnapshot(_ snap: AXSnapshot, force: Bool) async {
+        // Proactive pre-draft room briefing whenever the user switches to a new Slack/Discord room with visible messages
+        let ref = snap.toConversationRef()
+        let latestLine = snap.recentRows.last?.text.prefix(60) ?? ""
+        let roomKey = "\(ref.entityKey)::\(latestLine)"
+        if !snap.recentRows.isEmpty && roomKey != lastBriefedRoomKey {
+            lastBriefedRoomKey = roomKey
+            Task {
+                let brief = await self.engine.briefRoomBeforeDraft(conversation: ref, window: snap.recentRows)
+                await MainActor.run {
+                    self.lastProactiveBrief = brief
+                }
+            }
+        }
+
         let draft = snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         if draft.isEmpty {
             lastEvaluatedDraft = ""

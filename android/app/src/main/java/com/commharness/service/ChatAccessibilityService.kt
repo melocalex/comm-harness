@@ -1,0 +1,239 @@
+package com.commharness.service
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.commharness.core.ConversationRef
+import com.commharness.core.HarnessApiClient
+import com.commharness.core.ProactiveRoomBrief
+import com.commharness.core.WindowMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Non-assistive personal accessibility service (installed via adb) for WhatsApp, Telegram, Slack, and Discord.
+ * Proactively reads the active room BEFORE you type and displays a discreet top-right stealth pill
+ * with wait-time recommendation and 1-tap suggested reply (never auto-sends).
+ */
+class ChatAccessibilityService : AccessibilityService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var windowManager: WindowManager? = null
+    private var pillContainer: LinearLayout? = null
+    private var pillLabel: TextView? = null
+    private var detailBox: LinearLayout? = null
+    private var summaryView: TextView? = null
+    private var replyView: TextView? = null
+
+    private var lastRoomKey: String = ""
+    private var currentBrief: ProactiveRoomBrief? = null
+    private var expanded: Boolean = false
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        attachStealthPill()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString() ?: return
+        val platform = when (pkg) {
+            "com.whatsapp" -> "whatsapp"
+            "org.telegram.messenger" -> "telegram"
+            "com.Slack" -> "slack"
+            "com.discord" -> "discord"
+            else -> return
+        }
+
+        val root = rootInActiveWindow ?: return
+        val extracted = extractVisibleTexts(root)
+        if (extracted.isEmpty()) return
+
+        val roomTitle = extracted.first().take(42)
+        val recentMsgs = extracted.drop(1).takeLast(6).map { WindowMessage(who = "them", text = it) }
+        val lastLine = recentMsgs.lastOrNull()?.text?.take(48).orEmpty()
+        val roomKey = "$platform:$roomTitle::$lastLine"
+        if (roomKey == lastRoomKey || recentMsgs.isEmpty()) return
+        lastRoomKey = roomKey
+
+        val prefs = getSharedPreferences("comm_harness_prefs", Context.MODE_PRIVATE)
+        val macUrl = prefs.getString("mac_bridge_url", "") ?: ""
+        val token = prefs.getString("bridge_token", "") ?: ""
+        val stealth = prefs.getBoolean("stealth_mode", true)
+
+        val conv = ConversationRef(
+            platform = platform,
+            workspace = platform,
+            conversationId = roomTitle.lowercase(),
+            title = roomTitle,
+            kind = "dm",
+            keyStrength = "title",
+        )
+
+        scope.launch {
+            val client = HarnessApiClient(macUrl, token)
+            val brief = client.fetchProactiveBrief(conv, recentMsgs)
+            currentBrief = brief
+            updatePillUI(brief, stealth)
+        }
+    }
+
+    override fun onInterrupt() {
+        removePill()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        removePill()
+        scope.cancel()
+    }
+
+    private fun extractVisibleTexts(root: AccessibilityNodeInfo): List<String> {
+        val out = mutableListOf<String>()
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 12 || out.size >= 30) return
+            val txt = node.text?.toString()?.trim()
+            if (!txt.isNullOrEmpty() && txt.length in 3..260 && !node.isEditable) {
+                out.add(txt)
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return out.distinct()
+    }
+
+    private fun attachStealthPill() {
+        if (pillContainer != null) return
+        val bg = GradientDrawable().apply {
+            setColor(Color.parseColor("#E6161618"))
+            cornerRadius = 18f
+            setStroke(2, Color.parseColor("#34343A"))
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = bg
+            setPadding(24, 14, 24, 14)
+        }
+
+        val header = TextView(this).apply {
+            text = "· ready"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D4D4D8"))
+            setOnClickListener {
+                expanded = !expanded
+                detailBox?.visibility = if (expanded) LinearLayout.VISIBLE else LinearLayout.GONE
+            }
+        }
+        pillLabel = header
+        container.addView(header)
+
+        val details = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = LinearLayout.GONE
+            setPadding(0, 12, 0, 0)
+        }
+        summaryView = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#A1A1AA"))
+        }
+        replyView = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(Color.WHITE)
+            setPadding(0, 8, 0, 10)
+        }
+
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val insertBtn = Button(this).apply {
+            text = "Insert"
+            textSize = 11f
+            setOnClickListener { insertReplyIntoActiveComposer(currentBrief?.suggestedReply) }
+        }
+        val copyBtn = Button(this).apply {
+            text = "Buy Time"
+            textSize = 11f
+            setOnClickListener { insertReplyIntoActiveComposer(currentBrief?.buyTimeReply) }
+        }
+        btnRow.addView(insertBtn)
+        btnRow.addView(copyBtn)
+
+        details.addView(summaryView)
+        details.addView(replyView)
+        details.addView(btnRow)
+        detailBox = details
+        container.addView(details)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = 24
+            y = 140 // Top-right below status bar: never covers input box, keyboard, or Send button
+        }
+
+        windowManager?.addView(container, params)
+        pillContainer = container
+    }
+
+    private fun updatePillUI(brief: ProactiveRoomBrief, stealth: Boolean) {
+        pillLabel?.text = if (stealth) "· ${brief.stealthWaitLabel}" else "● ${brief.waitLabel} · ${brief.roomMood}"
+        summaryView?.text = if (stealth) "Suggested phrasing ready" else brief.summary
+        replyView?.text = brief.suggestedReply
+    }
+
+    /** Replaces editable input text safely — NEVER clicks Send. Falls back to clipboard copy. */
+    private fun insertReplyIntoActiveComposer(text: String?) {
+        if (text.isNullOrBlank()) return
+        val root = rootInActiveWindow
+        val editable = root?.let { findEditableNode(it) }
+        if (editable != null) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            if (editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                expanded = false
+                detailBox?.visibility = LinearLayout.GONE
+                return
+            }
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("draft", text))
+        expanded = false
+        detailBox?.visibility = LinearLayout.GONE
+    }
+
+    private fun findEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isEditable && node.isFocusable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findEditableNode(child)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun removePill() {
+        pillContainer?.let { runCatching { windowManager?.removeView(it) } }
+        pillContainer = null
+    }
+}

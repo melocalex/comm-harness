@@ -59,6 +59,8 @@ async function ensureSwiftDaemon() {
 
   const repoRoot = path.resolve(__dirname, "..");
   const candidates = [
+    "/Applications/Draft Helper.app/Contents/MacOS/CommHarnessApp",
+    path.join(repoRoot, "macos", "build", "Draft Helper.app", "Contents", "MacOS", "CommHarnessApp"),
     path.join(repoRoot, "macos", ".build", "release", "CommHarnessApp"),
     path.join(repoRoot, "macos", ".build", "debug", "CommHarnessApp"),
   ];
