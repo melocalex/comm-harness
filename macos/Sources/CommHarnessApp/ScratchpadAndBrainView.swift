@@ -20,6 +20,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var accessibilityGranted: Bool = false
     @Published public var screenRecordingGranted: Bool = false
     @Published public var lastScreenOCR: ScreenOCRResult?
+    @Published public var activeSnapshot: AXSnapshot?
+    @Published public var activeDecision: EvaluationDecision?
+    @Published public var activeBrief: ProactiveRoomBrief?
 
     // Scratchpad & Decision Helper state
     @Published public var selectedDomain: Domain = .workClient
@@ -63,6 +66,85 @@ public final class AppViewModel: ObservableObject {
         self.voiceMarkdown = await engine.loadVoiceMarkdown()
         self.accessibilityGranted = axAdapter.isAccessibilityGranted(prompt: false)
         self.screenRecordingGranted = screenAdapter.isScreenRecordingGranted()
+    }
+
+    public func readLiveRoom() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let profiles = await engine.listProfiles()
+            lastScreenOCR = try await screenAdapter.captureAndReadWindow(windowID: nil, knownProfiles: profiles)
+            statusBanner = "Read \(lastScreenOCR?.messages.count ?? 0) messages from \(lastScreenOCR?.layout.detectedRoomTitle ?? "active chat")."
+            await refresh()
+        } catch {
+            statusBanner = error.localizedDescription
+            await refresh()
+        }
+    }
+
+    /// Pulls the conversation that is already focused in Slack/Discord.
+    /// This is the primary CGuard workflow; the window is only a companion to the chat app.
+    public func refreshActiveContext() async {
+        accessibilityGranted = axAdapter.isAccessibilityGranted()
+        guard accessibilityGranted else {
+            statusBanner = "Allow CGuard in System Settings → Privacy & Security → Accessibility, then try again."
+            return
+        }
+        guard let snapshot = axAdapter.captureFocusedSnapshot() else {
+            if activeSnapshot != nil { return }
+            statusBanner = "Open a supported chat app and focus the conversation. CGuard follows the frontmost room."
+            return
+        }
+
+        isBusy = true
+        defer { isBusy = false }
+        activeSnapshot = snapshot
+        let conversation = snapshot.toConversationRef()
+        let draft = snapshot.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !snapshot.recentRows.isEmpty {
+            activeBrief = await engine.briefRoomBeforeDraft(conversation: conversation, window: snapshot.recentRows)
+        } else {
+            activeBrief = nil
+        }
+
+        if !draft.isEmpty {
+            activeDecision = await engine.evaluate(EvaluateRequest(
+                conversation: conversation,
+                draft: draft,
+                window: snapshot.recentRows,
+                isSendIntent: false,
+                useLLM: draft.count >= 20
+            ))
+        } else {
+            activeDecision = nil
+        }
+        statusBanner = nil
+    }
+
+    public func rewriteActiveDraft(mode: String) async {
+        guard let snapshot = activeSnapshot,
+              !snapshot.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isBusy = true
+        defer { isBusy = false }
+        let result = await engine.rewrite(
+            EvaluateRequest(conversation: snapshot.toConversationRef(), draft: snapshot.draftText, window: snapshot.recentRows),
+            mode: mode
+        )
+        guard axAdapter.replaceFocusedDraft(with: result.rewritten) else {
+            statusBanner = "Could not update the composer. The suggested draft is available in the intervention panel."
+            return
+        }
+        statusBanner = "Draft updated in (snapshot.toConversationRef().title). Nothing was sent."
+        await refreshActiveContext()
+    }
+
+    public func parkActiveDraft() async {
+        guard let snapshot = activeSnapshot,
+              !snapshot.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let conversation = snapshot.toConversationRef()
+        await engine.parkDraft(entityKey: conversation.entityKey, title: conversation.title, text: snapshot.draftText, minutes: 30)
+        statusBanner = "Draft parked for 30 minutes. It remains unsent."
     }
 
     public func saveSettings() async {
@@ -270,14 +352,28 @@ public struct MainWorkspaceView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Subtle top bar (stays understated in Office Stealth mode)
             HStack(spacing: 12) {
-                Circle()
-                    .fill(vm.config.stealthMode ? Color.secondary : Color.green)
-                    .frame(width: 8, height: 8)
-                Text(vm.config.stealthMode ? "Draft Helper" : "Comm Harness · Second Brain")
-                    .font(.system(size: 13, weight: .semibold))
+                Image(systemName: "shield.lefthalf.filled")
+                    .foregroundStyle(vm.config.stealthMode ? Color.secondary : Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("CGuard").font(.system(size: 13, weight: .semibold))
+                    Text(vm.activeSnapshot.map { "Beside \($0.toConversationRef().title)" } ?? "Quietly beside your chat")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
+                Menu {
+                    Button("Practice") { vm.selectedTab = 7 }
+                    Button("Draft & Decide") { vm.selectedTab = 3 }
+                    Button("People & Teams") { vm.selectedTab = 2 }
+                    Button("Second Brain") { vm.selectedTab = 4 }
+                    Button("Review") { vm.selectedTab = 6 }
+                    Divider()
+                    Button("Settings") { vm.selectedTab = 5 }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
                 Toggle("Office Mode (⌘⇧H)", isOn: Binding(
                     get: { vm.config.stealthMode },
                     set: { val in
@@ -294,14 +390,17 @@ public struct MainWorkspaceView: View {
 
             Divider()
 
-            TabView(selection: $vm.selectedTab) {
-                RoomSimulatorView(vm: vm).tabItem { Label("Room Simulator", systemImage: "eye") }.tag(0)
-                CoachDrillsView(vm: vm).tabItem { Label("Coach Drills", systemImage: "figure.mind.and.body") }.tag(1)
-                PeopleMapView(vm: vm).tabItem { Label("People & Teams", systemImage: "person.3") }.tag(2)
-                scratchpadTab.tabItem { Label("Draft & Decide", systemImage: "square.and.pencil") }.tag(3)
-                secondBrainTab.tabItem { Label("Second Brain", systemImage: "tray.full") }.tag(4)
-                settingsTab.tabItem { Label("Settings", systemImage: "slider.horizontal.3") }.tag(5)
-                reviewTab.tabItem { Label("Review", systemImage: "chart.bar") }.tag(6)
+            Group {
+                switch vm.selectedTab {
+                case 1: CoachDrillsView(vm: vm)
+                case 2: PeopleMapView(vm: vm)
+                case 3: scratchpadTab
+                case 4: secondBrainTab
+                case 5: settingsTab
+                case 6: reviewTab
+                case 7: RoomSimulatorView(vm: vm)
+                default: LiveGateView(vm: vm)
+                }
             }
             .padding(14)
 
@@ -317,7 +416,9 @@ public struct MainWorkspaceView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 500)
-        .task { await vm.refresh() }
+        .task {
+            await vm.refresh()
+        }
     }
 
     private var scratchpadTab: some View {
@@ -702,5 +803,220 @@ public struct MainWorkspaceView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+public struct LiveGateView: View {
+    @ObservedObject var vm: AppViewModel
+
+    public init(vm: AppViewModel) {
+        self.vm = vm
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("YOUR LIVE ROOM")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .tracking(1.4)
+                            .foregroundStyle(.secondary)
+                        if let snapshot = vm.activeSnapshot {
+                            Text(snapshot.toConversationRef().title)
+                                .font(.system(size: 25, weight: .bold, design: .rounded))
+                            Text("\(snapshot.platform.rawValue.capitalized) · following the frontmost conversation")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Open a chat and CGuard follows")
+                                .font(.system(size: 25, weight: .bold, design: .rounded))
+                            Text("Nothing is being simulated here. CGuard works beside the chat app you already use.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        Task { await vm.refreshActiveContext() }
+                    } label: {
+                        Label(vm.isBusy ? "Checking…" : "Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isBusy)
+                }
+                .padding(.bottom, 2)
+
+                if !vm.accessibilityGranted {
+                    permissionCallout
+                } else if let snapshot = vm.activeSnapshot {
+                    liveRoom(snapshot)
+                } else {
+                    emptyRoom
+                }
+
+                HStack(spacing: 14) {
+                    Label("No message is sent from CGuard", systemImage: "lock.shield")
+                    Spacer()
+                    Button("Read screen") { Task { await vm.readLiveRoom() } }
+                        .buttonStyle(.bordered)
+                        .disabled(vm.isBusy || !vm.screenRecordingGranted)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+            .padding(22)
+        }
+    }
+
+    private var permissionCallout: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("CGuard needs access to follow the active composer", systemImage: "hand.raised.fill")
+                .font(.system(size: 14, weight: .semibold))
+            Text("Turn on CGuard in System Settings → Privacy & Security → Accessibility. This lets it read the focused chat and protect the send moment; it does not send messages for you.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Text("Already enabled? Remove the old CGuard entry with −, then add /Applications/CGuard.app with + and enable it again.")
+                .foregroundStyle(.secondary)
+            Button("Open Accessibility Settings") {
+                _ = vm.axAdapter.isAccessibilityGranted(prompt: true)
+                vm.axAdapter.openAccessibilitySettings()
+            }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var emptyRoom: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 24))
+                .foregroundStyle(.secondary)
+            Text("Put Slack or Discord in front")
+                .font(.system(size: 16, weight: .semibold))
+            Text("CGuard will show the room context here, then surface help only when your draft needs a second look. WhatsApp and Telegram are reached through their browser surfaces; this window stays the same.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func liveRoom(_ snapshot: AXSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let brief = vm.activeBrief {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("ROOM READ").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.2).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(brief.roomMood.uppercased()).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                    Text(brief.summary.isEmpty ? "CGuard is watching the room context." : brief.summary)
+                        .font(.system(size: 15, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !brief.waitLabel.isEmpty {
+                        Text(brief.waitLabel).font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
+            if !snapshot.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("YOUR DRAFT").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.2).foregroundStyle(.secondary)
+                        Spacer()
+                        if let decision = vm.activeDecision {
+                            Text(decision.presentation.headline.isEmpty ? decision.verdict.rawValue.uppercased() : decision.presentation.headline)
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(decision.verdict == .red ? .red : .orange)
+                        }
+                    }
+                    Text(snapshot.draftText)
+                        .font(.system(size: 15))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let decision = vm.activeDecision, let subline = decision.presentation.subline, !subline.isEmpty {
+                        Text(subline).font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 8) {
+                        Button("Make it human") { Task { await vm.rewriteActiveDraft(mode: "minimal_edit") } }.buttonStyle(.borderedProminent)
+                        Button("Buy time") { Task { await vm.rewriteActiveDraft(mode: "buy_time") } }.buttonStyle(.bordered)
+                        Button("Park 30m") { Task { await vm.parkActiveDraft() } }.buttonStyle(.bordered)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else {
+                Text("No draft is active. CGuard is standing by; your chat remains the main surface.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .tracking(1.4)
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct PermissionCard: View {
+    let title: String
+    let detail: String
+    let granted: Bool
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .foregroundStyle(granted ? .green : .orange)
+                Text(granted ? "READY" : "NEEDED")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            Text(title).font(.system(size: 15, weight: .semibold))
+            Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            if !granted {
+                Button("Open Settings", action: action).buttonStyle(.link).font(.system(size: 11))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct IntegrationLine: View {
+    let name: String
+    let detail: String
+    let state: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Color.accentColor.opacity(0.75)).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(state).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 }

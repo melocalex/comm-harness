@@ -144,12 +144,33 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.add("active");
     const tab = btn.dataset.tab;
     $(`tab-${tab}`).classList.add("active");
+    if (tab === "live") refreshLiveHome();
     if (tab === "people") loadPeople();
     if (tab === "brain") loadSecondBrain();
     if (tab === "coach") loadDrills();
     if (tab === "settings") loadSettings();
   });
 });
+
+async function refreshLiveHome() {
+  const [res, liveRes] = await Promise.all([
+    window.harness.call("/v1/health"),
+    window.harness.call("/v1/live/active"),
+  ]);
+  const status = $("liveRuntimeStatus");
+  if (!status) return;
+  if (res.ok && res.data) {
+    const live = liveRes.ok ? liveRes.data : null;
+    const permissions = live
+      ? `${live.accessibilityGranted ? "AX ready" : "AX permission needed"} · ${live.screenRecordingGranted ? "Screen ready" : "Screen permission needed"}`
+      : "Live status unavailable";
+    status.textContent = `Bridge online · ${permissions}`;
+    status.className = "tag ok";
+  } else {
+    status.textContent = "Bridge offline · start the local daemon";
+    status.className = "tag red";
+  }
+}
 
 // MARK: - Bridge Health & Global Stealth
 
@@ -160,10 +181,10 @@ async function refreshHealth() {
     appState.stealthMode = Boolean(s.stealthMode);
     appState.panicMode = Boolean(s.panicMode);
     $("globalStealthToggle").checked = appState.stealthMode;
-    $("appTitle").textContent = appState.stealthMode ? "Draft Helper" : "Comm Harness";
-    $("connStatus").textContent = `${s.provider} · ${s.model}`;
+    $("appTitle").textContent = appState.stealthMode ? "CGuard" : "CGuard · Open";
+    $("connStatus").innerHTML = `<span class="status-dot"></span>${escapeHtml(s.provider)} · ${escapeHtml(s.model)}`;
   } else {
-    $("connStatus").textContent = "bridge offline";
+    $("connStatus").innerHTML = `<span class="status-dot status-dot-offline"></span>bridge offline`;
   }
 }
 
@@ -210,7 +231,7 @@ function renderSignalTagsHtml(dec, forceDetailed = false) {
 
 $("globalStealthToggle").addEventListener("change", async (e) => {
   appState.stealthMode = e.target.checked;
-  $("appTitle").textContent = appState.stealthMode ? "Draft Helper" : "Comm Harness";
+  $("appTitle").textContent = appState.stealthMode ? "CGuard" : "CGuard · Open";
   await window.harness.call("/v1/mode", "POST", { stealthMode: appState.stealthMode });
   evaluateLiveDraft(false);
 });
@@ -219,10 +240,17 @@ $("globalHudToggle").addEventListener("change", async (e) => {
   await window.harness.setHudVisible(e.target.checked);
 });
 
+$("btnLiveRead")?.addEventListener("click", () => window.harness.triggerReadRoom());
+$("btnLiveAccessibility")?.addEventListener("click", () => window.harness.openPermission("accessibility"));
+$("btnLiveScreen")?.addEventListener("click", () => window.harness.openPermission("screen"));
+$("btnLivePractice")?.addEventListener("click", () => {
+  document.querySelector('.nav-item[data-tab="simulator"]')?.click();
+});
+
 window.harness.onStealthChanged((v) => {
   appState.stealthMode = v;
   $("globalStealthToggle").checked = v;
-  $("appTitle").textContent = v ? "Draft Helper" : "Comm Harness";
+  $("appTitle").textContent = v ? "CGuard" : "CGuard · Open";
   evaluateLiveDraft(false);
 });
 
@@ -233,10 +261,12 @@ window.harness.onHudChanged((v) => {
 window.harness.onToast((msg) => showToast(msg));
 
 window.harness.onScreenRead((layout) => {
+  renderLiveRead(layout);
   applyScreenLayoutToSim(layout);
 });
 
 window.harness.onBrief((brief) => {
+  renderLiveBrief(brief);
   renderProactiveBrief(brief);
 });
 
@@ -697,8 +727,34 @@ $("btnReadScreen").addEventListener("click", async () => {
     showToast(res.data?.error || "Grant Screen Recording permission in Settings.");
     return;
   }
+  renderLiveRead(res.data);
   applyScreenLayoutToSim(res.data);
 });
+
+function renderLiveRead(layout) {
+  const panel = $("liveReadPanel");
+  if (!panel || !layout) return;
+  const title = layout.detectedRoomTitle || layout.windowTitle || "Active chat";
+  const platform = layout.platform || layout.appName || "chat";
+  $("liveReadTitle").textContent = title;
+  $("liveReadMeta").textContent = `${platform} · ${(layout.messages || []).length} messages · on-device read`;
+  $("liveReadMessages").innerHTML = (layout.messages || []).slice(-8).map((m) => `
+    <div class="live-read-message ${m.who === "me" ? "is-me" : ""}">
+      <strong>${escapeHtml(m.who === "me" ? "You" : m.sender || "Other")}</strong>
+      <span>${escapeHtml(m.text || "")}</span>
+    </div>
+  `).join("") || `<div class="muted">No readable messages found in the active window.</div>`;
+  const draft = String(layout.draftText || "").trim();
+  $("liveReadDraft").textContent = draft ? `Draft detected · ${draft}` : "No active draft detected.";
+  $("liveReadDraft").classList.remove("hidden");
+  panel.classList.remove("hidden");
+}
+
+function renderLiveBrief(brief) {
+  const el = $("liveReadBrief");
+  if (!el || !brief) return;
+  el.textContent = `${brief.summary || "Room read complete."}${brief.waitLabel ? ` · ${brief.waitLabel}` : ""}`;
+}
 
 function applyScreenLayoutToSim(layout) {
   $("simRoomName").textContent = layout.detectedRoomTitle || "Screen Capture";
@@ -1080,5 +1136,8 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-// Boot
-refreshHealth().then(initSimulator);
+// Boot: the live gate is the product surface; simulator initializes in the background for Practice.
+refreshHealth().then(() => {
+  refreshLiveHome();
+  initSimulator();
+});

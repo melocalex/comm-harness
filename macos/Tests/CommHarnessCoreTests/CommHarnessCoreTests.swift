@@ -8,6 +8,28 @@ final class CommHarnessCoreTests: XCTestCase {
         return dir
     }
 
+    func testSlackDirectInsultsRequireReview() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = HarnessEngine(configStore: ConfigStore(configDirectory: dir),
+                                   vault: SecondBrainVault(vaultPath: dir.appendingPathComponent("vault").path))
+        let room = ConversationRef(platform: .slack, conversationId: "raven", title: "Raven")
+        XCTAssertEqual(Tier0Engine.softenedDraft("you fuck ass bictch"), "")
+        XCTAssertEqual(Tier0Engine.softenedDraft("yooo Raven you fucking prick"), "yooo Raven")
+        XCTAssertEqual(Tier0Engine.softenedDraft("yooooo raven you prick ass bitch"), "yooooo raven")
+        XCTAssertTrue(Tier0Engine.isDirectInsult("yooooo raven terrible review are you retarded"))
+        XCTAssertTrue(Tier0Engine.isDirectInsult("fuck uuu bitch"))
+        XCTAssertFalse(Tier0Engine.isDirectInsult(Tier0Engine.softenedDraft("yooooo raven terrible review are you retarded") ?? ""))
+        for draft in ["you fuck ass bictch", "you fuck ass bitch", "yooo raven you fucking prick", "yooooo raven you prick ass bitch", "are you retarded", "fuck uuu bitch", "Fuck ass prick", "you idiot!", "vai se foder"] {
+            let result = await engine.evaluate(EvaluateRequest(conversation: room, draft: draft, useLLM: false))
+            XCTAssertEqual(result.action, .interceptPanel)
+            XCTAssertEqual(result.cooldownSeconds, 5, "Direct insult must enforce 5s hold")
+            XCTAssertTrue(result.reasons.contains { $0.code == .insultPerson })
+        }
+        let result = await engine.evaluate(EvaluateRequest(conversation: room, draft: "check my fucking pr", useLLM: false))
+        XCTAssertFalse(result.reasons.contains { $0.code == .insultPerson })
+    }
+
     func testBurstBufferHoldsOnThirdMessageAndPassesCorrections() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

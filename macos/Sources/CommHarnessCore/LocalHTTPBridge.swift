@@ -4,6 +4,8 @@ import Network
 /// Lightweight loopback-only HTTP/1.1 bridge (127.0.0.1) so the Chrome extension (Telegram/Slack/WhatsApp Web)
 /// and local scripts share the exact same running Swift Core, LLM router, and Second Brain Vault.
 public final class LocalHTTPBridge: @unchecked Sendable {
+    private static let maxRequestBytes = 2 * 1024 * 1024
+    private static let requestTimeout: TimeInterval = 15
     private let engine: HarnessEngine
     private let port: UInt16
     private let authToken: String
@@ -52,10 +54,12 @@ public final class LocalHTTPBridge: @unchecked Sendable {
 
     private func handleConnection(_ conn: NWConnection) {
         conn.start(queue: queue)
-        receiveRequest(conn: conn, buffer: Data())
+        let timeout = DispatchWorkItem { conn.cancel() }
+        queue.asyncAfter(deadline: .now() + Self.requestTimeout, execute: timeout)
+        receiveRequest(conn: conn, buffer: Data(), timeout: timeout)
     }
 
-    private func receiveRequest(conn: NWConnection, buffer: Data) {
+    private func receiveRequest(conn: NWConnection, buffer: Data, timeout: DispatchWorkItem) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
             guard let self else { conn.cancel(); return }
             if error != nil {
@@ -65,7 +69,13 @@ public final class LocalHTTPBridge: @unchecked Sendable {
             var acc = buffer
             if let data { acc.append(data) }
 
+            guard acc.count <= Self.maxRequestBytes else {
+                conn.cancel()
+                return
+            }
+
             if let parsed = Self.parseHTTPRequest(acc) {
+                timeout.cancel()
                 Task {
                     let responseData = await self.route(parsed)
                     conn.send(content: responseData, completion: .contentProcessed { _ in
@@ -75,7 +85,7 @@ public final class LocalHTTPBridge: @unchecked Sendable {
             } else if isComplete {
                 conn.cancel()
             } else {
-                self.receiveRequest(conn: conn, buffer: acc)
+                self.receiveRequest(conn: conn, buffer: acc, timeout: timeout)
             }
         }
     }
@@ -109,7 +119,9 @@ public final class LocalHTTPBridge: @unchecked Sendable {
         }
 
         let bodyStart = sepRange.upperBound
-        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        if headers["transfer-encoding"] != nil { return nil }
+        guard let contentLength = Int(headers["content-length"] ?? "0"), contentLength >= 0 else { return nil }
+        guard contentLength <= Self.maxRequestBytes else { return nil }
         if data.count - bodyStart < contentLength {
             return nil // wait for remaining bytes
         }
@@ -147,7 +159,7 @@ public final class LocalHTTPBridge: @unchecked Sendable {
         if !authToken.isEmpty && req.path != "/v1/health" {
             let auth = req.headers["authorization"] ?? ""
             let xToken = req.headers["x-comm-harness-token"] ?? ""
-            let ok = auth == "Bearer \(authToken)" || xToken == authToken || (req.headers["origin"]?.hasPrefix("chrome-extension://") ?? false)
+            let ok = auth == "Bearer \(authToken)" || xToken == authToken
             if !ok {
                 return jsonError(status: 401, message: "unauthorized", origin: req.headers["origin"])
             }

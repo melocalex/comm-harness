@@ -9,6 +9,9 @@ public struct RedactionResult: Sendable {
     public func restore(_ text: String) -> String {
         var out = text
         for pair in replacements {
+            let allowed = redactedText.components(separatedBy: pair.placeholder).count - 1
+            let actual = out.components(separatedBy: pair.placeholder).count - 1
+            guard actual <= allowed else { continue }
             out = out.replacingOccurrences(of: pair.placeholder, with: pair.original)
         }
         return out

@@ -18,6 +18,23 @@ object Tier0Engine {
         "no me gusto", "inaceptable", "te pasaste", "fuera de lugar",
     )
 
+    private val insultPatterns = listOf(
+        Regex("\\b(?:are\\s+(?:you|u)|r\\s+u)\\s+(?:fucking\\s+|really\\s+)?(?:retarded|retard|stupid|dumb|crazy|insane|braindead|useless|an?\\s+idiot|an?\\s+moron)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:retarded|retard|motherfucker|cunt|asshole|dickhead|dumbass|bitch|bictch|bicht|bich|prick)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bfuck\\s+(?:you|u+|off)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:vai\\s+se\\s+foder|filho\\s+da\\s+puta|fdp|vtnc|arrombado|retardado|retardada|seu\\s+idiota|seu\\s+burro|eres\\s+un\\s+idiota|vete\\s+a\\s+la\\s+mierda|retrasado)\\b", RegexOption.IGNORE_CASE),
+    )
+
+    fun collapseElongations(input: String): String =
+        input.replace(Regex("([A-Za-zÀ-ÿ])\\1{2,}"), "$1")
+            .replace(Regex("\\bfuck\\s+u+\\b", RegexOption.IGNORE_CASE), "fuck u")
+
+    fun isDirectInsult(draft: String): Boolean {
+        val raw = draft.lines().filterNot { it.trimStart().startsWith(">") }.joinToString("\n")
+        val collapsed = collapseElongations(raw)
+        return insultPatterns.any { it.containsMatchIn(raw) || it.containsMatchIn(collapsed) }
+    }
+
     fun normalize(input: String): String =
         Normalizer.normalize(input, Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")

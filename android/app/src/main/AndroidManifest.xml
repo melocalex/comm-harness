@@ -20,6 +20,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ProtectedDraftActivity"
+            android:exported="false"
+            android:label="Protected Drafting Mode" />
+
         <!-- Non-assistive personal tool (installed via adb), listens only to the 4 chat packages -->
         <service
             android:name=".service.ChatAccessibilityService"
@@ -32,5 +37,8 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+        <receiver
+            android:name=".service.WaitReminderReceiver"
+            android:exported="false" />
     </application>
 </manifest>

@@ -32,6 +32,26 @@ public final class OverlayController: ObservableObject {
     @Published public var cooldownRemaining: Int = 0
 
     private var chipPanel: NonActivatingPanel?
+    private var statusText: String?
+
+    func showStatus(_ text: String, ready: Bool, action: @escaping () -> Void) {
+        if statusText == text, chipPanel?.isVisible == true { return }
+        let panel = chipPanel ?? NonActivatingPanel(contentRect: .zero)
+        chipPanel = panel
+        statusText = text
+        let view = Button(action: action) {
+            Label(text, systemImage: ready ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ready ? Color.mint : Color.orange)
+                .padding(.horizontal, 13).padding(.vertical, 8)
+                .background(Color.black.opacity(0.9), in: Capsule())
+        }.buttonStyle(.plain).fixedSize()
+        let host = NSHostingView(rootView: view)
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        positionBottomRight(panel: panel, yOffset: 14)
+        panel.orderFrontRegardless()
+    }
     private var detailPanel: NonActivatingPanel?
     private var cooldownTimer: Timer?
 
@@ -57,21 +77,48 @@ public final class OverlayController: ObservableObject {
         showChip(decision: decision)
     }
 
-    public func showInterventionPanel(decision: EvaluationDecision, rewrite: RewriteResult? = nil) {
-        self.currentDecision = decision
-        self.rewriteResult = rewrite
-        startCooldown(seconds: decision.cooldownSeconds)
+    public var isPanelVisible: Bool {
+        detailPanel?.isVisible == true
+    }
 
+    public func showInterventionPanel(decision: EvaluationDecision, rewrite: RewriteResult? = nil, resetCooldown: Bool = true) {
+        self.currentDecision = decision
+        if let rewrite {
+            self.rewriteResult = rewrite
+        }
+        let targetCooldown = max(decision.cooldownSeconds, (decision.severity >= .c2 || decision.action == .holdBurstNewline) ? 5 : 0)
+        if resetCooldown || detailPanel?.isVisible != true {
+            startCooldown(seconds: targetCooldown)
+        }
+
+        let alreadyVisible = detailPanel?.isVisible == true
         if detailPanel == nil {
-            let panel = NonActivatingPanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 270))
+            let panel = NonActivatingPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 240))
+            panel.contentView = NSHostingView(rootView: InterventionPanelView(controller: self))
             self.detailPanel = panel
         }
         guard let panel = detailPanel else { return }
 
-        let view = InterventionPanelView(controller: self)
-        panel.contentView = NSHostingView(rootView: view)
-        positionBottomRight(panel: panel, yOffset: 84)
-        panel.orderFrontRegardless()
+        if let hosting = panel.contentView as? NSHostingView<InterventionPanelView> {
+            let fit = hosting.fittingSize
+            let height = max(210, fit.height)
+            if let field = SlackAXAdapter().composerFrame(),
+               let bounds = NSScreen.screens.first(where: { $0.frame.intersects(field) })?.visibleFrame {
+                let panelWidth = max(420, min(580, field.width))
+                panel.setContentSize(NSSize(width: panelWidth, height: height))
+                let x = max(bounds.minX + 12, min(field.minX, bounds.maxX - panelWidth - 12))
+                let aboveY = field.maxY + 14
+                let y = aboveY + height <= bounds.maxY - 8
+                    ? aboveY
+                    : max(bounds.minY + 12, field.minY - height - 14)
+                panel.setFrameOrigin(NSPoint(x: x, y: y))
+            } else if !alreadyVisible {
+                positionBottomRight(panel: panel, yOffset: 84)
+            }
+        }
+        if !alreadyVisible {
+            panel.orderFrontRegardless()
+        }
     }
 
     public func hideAll() {
@@ -80,6 +127,7 @@ public final class OverlayController: ObservableObject {
     }
 
     public func hideChip() {
+        statusText = nil
         chipPanel?.orderOut(nil)
     }
 
@@ -90,6 +138,7 @@ public final class OverlayController: ObservableObject {
     }
 
     private func showChip(decision: EvaluationDecision) {
+        statusText = nil
         if chipPanel == nil {
             let panel = NonActivatingPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 32))
             self.chipPanel = panel
@@ -115,7 +164,9 @@ public final class OverlayController: ObservableObject {
     }
 
     private func positionBottomRight(panel: NSPanel, yOffset: CGFloat) {
-        guard let screen = NSScreen.main else { return }
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        guard let screen else { return }
         let frame = screen.visibleFrame
         let x = frame.maxX - panel.frame.width - 20
         let y = frame.minY + yOffset
@@ -186,121 +237,299 @@ struct StealthChipView: View {
 
 struct InterventionPanelView: View {
     @ObservedObject var controller: OverlayController
+    @State private var confirmRawArmed: Bool = false
+
+    private let bgCard = Color(red: 0.08, green: 0.083, blue: 0.095)       // #141518
+    private let bgHeader = Color(red: 0.095, green: 0.10, blue: 0.115)    // #18191d
+    private let bgInset = Color(red: 0.06, green: 0.063, blue: 0.075)     // #0f1013
+    private let bgTiming = Color(red: 0.11, green: 0.114, blue: 0.133)    // #1c1d22
+    private let borderCard = Color(red: 0.227, green: 0.231, blue: 0.26)  // #3a3b42
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             if let dec = controller.currentDecision {
-                HStack {
+                let stealth = dec.presentation.stealthMode
+                let isRed = dec.verdict == .red || dec.severity == .c3
+
+                // 1. Top Header Strip
+                HStack(spacing: 8) {
                     Circle()
-                        .fill(dec.presentation.stealthMode ? Color.primary.opacity(0.65) : (dec.verdict == .red ? Color.red : Color.orange))
+                        .fill(stealth ? Color.gray : (isRed ? Color(red: 0.94, green: 0.27, blue: 0.27) : Color(red: 0.96, green: 0.62, blue: 0.04)))
                         .frame(width: 8, height: 8)
-                    Text(dec.presentation.headline.isEmpty ? "draft check" : dec.presentation.headline)
-                        .font(.system(size: 12, weight: .semibold))
+                    Text(headlineText(for: dec, stealth: stealth))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.94))
+                        .lineLimit(1)
                     Spacer()
-                    Text(dec.presentation.audienceBadge)
-                        .font(.system(size: 10, weight: .medium))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                    Button("✕") { controller.hideDetailPanel() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-
-                if let sub = dec.presentation.subline, !sub.isEmpty {
-                    Text(sub)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-
-                if let ifThen = dec.ifThenReminder, !dec.presentation.stealthMode {
-                    Text("Your rule: \(ifThen)")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                }
-
-                if let firstMem = dec.recalledMemories.first {
-                    Text("\(dec.presentation.stealthMode ? "note" : "Second Brain"): \(firstMem.title) — \(firstMem.excerpt)")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-
-                if controller.isLoadingRewrite {
-                    HStack(spacing: 6) {
-                        ProgressView().scaleEffect(0.6)
-                        Text("Drafting option…").font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                } else if let rw = controller.rewriteResult {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(rw.rewritten)
-                            .font(.system(size: 12))
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                        if !rw.passedInvariants && !rw.rejectedReasons.isEmpty {
-                            Text("Check: \(rw.rejectedReasons.joined(separator: ", "))")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                // Action row: Apply / Buy Time / Park (Wait) / Original
-                HStack(spacing: 6) {
-                    if let rw = controller.rewriteResult, dec.severity != .c3 {
-                        Button("Apply") {
-                            controller.onApplyText?(rw.rewritten)
-                            controller.hideDetailPanel()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    } else if dec.severity != .c3 {
-                        Button("Tighten") { controller.onRequestRewrite?("minimal_edit") }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                    }
-
-                    Button("Buy Time") {
-                        controller.onRequestRewrite?("buy_time")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Button("Wait 20m") {
-                        controller.onParkDraft?(20)
-                        controller.hideDetailPanel()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Spacer()
-
-                    if dec.severity == .c3 && controller.cooldownRemaining > 0 {
-                        Text("\(controller.cooldownRemaining)s")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    if controller.cooldownRemaining > 0 {
+                        Text("\(controller.cooldownRemaining)s hold")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(stealth ? Color(white: 0.8) : Color(red: 0.97, green: 0.44, blue: 0.44))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(stealth ? Color(white: 0.16) : Color(red: 0.17, green: 0.10, blue: 0.11), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(stealth ? Color(white: 0.24) : Color(red: 0.29, green: 0.13, blue: 0.15), lineWidth: 1))
                     } else {
-                        Button("Keep") {
-                            controller.onSendOriginal?()
+                        Text(stealth ? "CGuard" : "Hold ready")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color(white: 0.65))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    Button {
+                        controller.hideDetailPanel()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(white: 0.55))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(bgHeader)
+
+                Divider().overlay(Color(white: 0.16))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    // 2. Flag Chips Row
+                    HStack(spacing: 6) {
+                        ForEach(Array(reasonChips(for: dec, stealth: stealth).prefix(4).enumerated()), id: \.offset) { _, chip in
+                            Text(chip.label)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(chip.fg)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(chip.bg, in: Capsule())
+                                .overlay(Capsule().strokeBorder(chip.border, lineWidth: 1))
+                        }
+                    }
+
+                    // 3. Timing Recommendation Strip
+                    if let timing = timingText(for: dec, stealth: stealth) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 11))
+                            Text(timing)
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(stealth ? Color(white: 0.85) : Color(red: 0.96, green: 0.77, blue: 0.41))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(bgTiming, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(stealth ? Color(white: 0.2) : Color(red: 0.25, green: 0.21, blue: 0.13), lineWidth: 1))
+                    }
+
+                    // 4. Inset Reformulated Draft Preview Box
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(stealth ? "Suggested phrasing" : (controller.isLoadingRewrite ? "Reformulating in your voice..." : "Reformulated (your voice)"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(white: 0.6))
+
+                        if controller.isLoadingRewrite {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Preparing cleaner phrasing...")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(white: 0.65))
+                            }
+                        } else if let rw = controller.rewriteResult, !rw.rewritten.isEmpty {
+                            Text(rw.rewritten)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Color(white: 0.95))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if let waitOpt = dec.decisionSupport?.waitReplyOption, !waitOpt.isEmpty {
+                            Text(waitOpt)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Color(white: 0.95))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("Clear the draft and rewrite what you actually need, or wait before replying.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color(white: 0.65))
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(bgInset, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(white: 0.16), lineWidth: 1))
+
+                    // 5. Action Row
+                    HStack(spacing: 7) {
+                        let applyCandidate = controller.rewriteResult?.rewritten ?? dec.decisionSupport?.waitReplyOption
+                        if let candidate = applyCandidate, !candidate.isEmpty {
+                            Button {
+                                controller.onApplyText?(candidate)
+                                controller.hideDetailPanel()
+                            } label: {
+                                Text("Replace draft")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.07, green: 0.07, blue: 0.08))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                controller.onRequestRewrite?("minimal_edit")
+                            } label: {
+                                Text("Reformulate")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.07, green: 0.07, blue: 0.08))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            controller.onParkDraft?(15)
                             controller.hideDetailPanel()
+                        } label: {
+                            Text("Wait 15m")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color(white: 0.9))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(white: 0.22), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+
+                        Button {
+                            controller.hideDetailPanel()
+                        } label: {
+                            Text("Keep editing")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color(white: 0.8))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(white: 0.2), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        if controller.cooldownRemaining > 0 {
+                            Text("Hold \(controller.cooldownRemaining)s")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color(white: 0.45))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(white: 0.18), lineWidth: 1))
+                        } else if !confirmRawArmed {
+                            Button {
+                                confirmRawArmed = true
+                            } label: {
+                                Text("Override…")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Color(white: 0.55))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(white: 0.22), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                confirmRawArmed = false
+                                controller.onSendOriginal?()
+                                controller.hideDetailPanel()
+                            } label: {
+                                Text("Confirm send raw")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.99, green: 0.65, blue: 0.65))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(Color(red: 0.22, green: 0.09, blue: 0.10), in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(red: 0.48, green: 0.18, blue: 0.20), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
+                .padding(14)
             }
         }
-        .padding(12)
-        .frame(width: 380)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .frame(minWidth: 420, maxWidth: 580)
+        .background(bgCard, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                .strokeBorder(borderCard, lineWidth: 1)
         )
+        .shadow(color: Color.black.opacity(0.48), radius: 18, x: 0, y: 10)
+    }
+
+    private struct ChipStyle {
+        let label: String
+        let fg: Color
+        let bg: Color
+        let border: Color
+    }
+
+    private func headlineText(for dec: EvaluationDecision, stealth: Bool) -> String {
+        if stealth {
+            return dec.severity == .c3 ? "Draft check — hold before sending" : "Draft check — review wording"
+        }
+        if dec.severity == .c3 || controller.rewriteResult?.providerId == "local-tone" {
+            return "Hold on — blocked before sending"
+        }
+        return dec.presentation.headline.isEmpty ? "Pause — review before sending" : dec.presentation.headline
+    }
+
+    private func timingText(for dec: EvaluationDecision, stealth: Bool) -> String? {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let isLate = hour >= 22 || hour < 7
+        if stealth {
+            return isLate ? "Suggested timing: wait 15m or morning" : "Suggested timing: pause 15m"
+        }
+        if let ds = dec.decisionSupport, ds.detected {
+            return "Suggested time to answer: Wait \(ds.suggestedWaitMinutes)m before committing"
+        }
+        if isLate {
+            return "Suggested time to answer: Wait until morning (or cool down 15m)"
+        }
+        if dec.severity == .c3 || dec.severity == .c2 {
+            return "Suggested time to answer: Cool down 15m before replying"
+        }
+        return nil
+    }
+
+    private func reasonChips(for dec: EvaluationDecision, stealth: Bool) -> [ChipStyle] {
+        var chips: [ChipStyle] = []
+        let dangerFg = stealth ? Color(white: 0.82) : Color(red: 0.99, green: 0.65, blue: 0.65)
+        let dangerBg = stealth ? Color(white: 0.14) : Color(red: 0.18, green: 0.09, blue: 0.10)
+        let dangerBorder = stealth ? Color(white: 0.22) : Color(red: 0.36, green: 0.15, blue: 0.17)
+
+        let warnFg = stealth ? Color(white: 0.82) : Color(red: 0.99, green: 0.83, blue: 0.30)
+        let warnBg = stealth ? Color(white: 0.14) : Color(red: 0.17, green: 0.13, blue: 0.07)
+        let warnBorder = stealth ? Color(white: 0.22) : Color(red: 0.35, green: 0.26, blue: 0.12)
+
+        let neutralFg = Color(white: 0.72)
+        let neutralBg = Color(red: 0.12, green: 0.13, blue: 0.16)
+        let neutralBorder = Color(red: 0.20, green: 0.22, blue: 0.26)
+
+        for r in dec.reasons {
+            switch r.code {
+            case .insultPerson, .threat, .slurGroup, .dehumanize:
+                chips.append(ChipStyle(label: stealth ? "Tone check" : "Direct insult (C3)", fg: dangerFg, bg: dangerBg, border: dangerBorder))
+            case .burstN:
+                chips.append(ChipStyle(label: r.detail ?? "Burst hold", fg: warnFg, bg: warnBg, border: warnBorder))
+            case .decisionPressure, .prematureCommitment:
+                chips.append(ChipStyle(label: "Decision pressure", fg: warnFg, bg: warnBg, border: warnBorder))
+            case .badTiming:
+                chips.append(ChipStyle(label: "Late night", fg: warnFg, bg: warnBg, border: warnBorder))
+            default:
+                chips.append(ChipStyle(label: r.code.rawValue.replacingOccurrences(of: "_", with: " ").lowercased(), fg: neutralFg, bg: neutralBg, border: neutralBorder))
+            }
+        }
+        if !dec.presentation.audienceBadge.isEmpty && dec.presentation.audienceBadge != "·" {
+            chips.append(ChipStyle(label: dec.presentation.audienceBadge, fg: neutralFg, bg: neutralBg, border: neutralBorder))
+        }
+        return chips
     }
 }

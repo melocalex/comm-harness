@@ -12,6 +12,75 @@ public struct Tier0Output: Sendable {
 
 /// Fast (< 1ms) deterministic rules: Burst Buffer, Hard Blocklist (C3), Register, Timing, Risky Attachment, and Decision Pressure.
 public final class Tier0Engine: @unchecked Sendable {
+    private static let directInsultPatterns: [String] = [
+        // Direct address & compound insult chains (English)
+        #"(?i)\b(?:you|u|you're|you’re|you\s+are|ur)\s+(?:(?:a|an|such|so|fucking|fuckin|fuck\s+ass|prick\s+ass|dumb\s+ass|piece\s+of|absolute|total|stupid|little|prick|ass)\s+)*(?:prick|asshole|idiot|moron|dickhead|jerk|bitch|bictch|bicht|bich|clown|loser|trash|scum|bastard|retard|retarded|dumbass|dipshit|motherfucker|cunt)(?:\s+(?:ass|bitch|bictch|prick|idiot|retard|retarded))*\b"#,
+        // Interrogative attacks ("are you retarded", "are you fucking stupid", "what is wrong with you")
+        #"(?i)\b(?:are\s+(?:you|u)|r\s+u)\s+(?:fucking\s+|fuckin\s+|actually\s+|seriously\s+|really\s+)?(?:retarded|retard|stupid|dumb|crazy|insane|braindead|blind|useless|incompetent|an?\s+idiot|an?\s+moron|a\s+joke)\b"#,
+        #"(?i)\b(?:fuck\s+(?:you|u|off)|go\s+fuck\s+yourself|shut\s+the\s+fuck\s+up|stfu)\b"#,
+        // Stand-alone severe personal insults / slurs / typo stems (non-quoted)
+        #"(?i)\b(?:retar[a-z]{0,5}|pedophil[a-z]{0,4}|bullshit|motherfucker|cunt|asshole|dickhead|dumbass|dipshit|bitch|bictch|bicht|bich|prick)\b"#,
+        // Portuguese (PT-BR)
+        #"(?i)\b(?:seu|sua|vc\s+e|voce\s+e|você\s+é|tu\s+e|tu\s+é)\s+(?:um\s+|uma\s+)?(?:idiota|imbecil|burro|burra|lixo|otario|otário|arrombado|arrombada|babaca|inutil|inútil|palhaco|palhaço|merda|retardado|retardada)\b"#,
+        #"(?i)\b(?:vai\s+se\s+foder|vai\s+tomar\s+no\s+cu|vtnc|vsf|filho\s+da\s+puta|fdp|arrombado|retardado|retardada)\b"#,
+        // Spanish (ES)
+        #"(?i)\b(?:eres\s+un|eres\s+una|sos\s+un|sos\s+una)\s+(?:idiota|imbecil|imbécil|estupido|estúpido|inutil|inútil|payaso|basura|pendejo|boludo|retrasado|retrasada)\b"#,
+        #"(?i)\b(?:vete\s+a\s+la\s+mierda|hijo\s+de\s+puta|retrasado|retrasada)\b"#,
+    ]
+
+    /// Collapses elongated letters (e.g. "fuck uuu bitch" -> "fuck u bitch", "retaaaarded" -> "retarded")
+    /// without altering ordinary spelling.
+    public static func collapseElongations(_ text: String) -> String {
+        // Collapse 3+ identical consecutive letters to 1 (e.g. "uuu" -> "u", "oooo" -> "o")
+        var s = text.replacingOccurrences(of: #"([A-Za-zÀ-ÿ])\1{2,}"#, with: "$1", options: .regularExpression)
+        // Also normalize "uu" after "fuck " ("fuck uu" -> "fuck u")
+        s = s.replacingOccurrences(of: #"(?i)\bfuck\s+u+\b"#, with: "fuck u", options: .regularExpression)
+        return s
+    }
+
+    public static func isDirectInsult(_ draft: String) -> Bool {
+        let lines = draft.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix(">") }
+        let raw = lines.joined(separator: "\n")
+        let collapsed = collapseElongations(raw)
+        for text in [raw, collapsed] {
+            for pat in directInsultPatterns {
+                if text.range(of: pat, options: .regularExpression) != nil {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    public static func softenedDraft(_ draft: String) -> String? {
+        guard isDirectInsult(draft) else { return nil }
+        var clean = collapseElongations(draft)
+        for pat in directInsultPatterns {
+            clean = clean.replacingOccurrences(of: pat, with: "", options: .regularExpression)
+        }
+        clean = clean.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        let remaining = clean.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",!?")))
+        // Double-check the remaining text is itself completely free of insults
+        if remaining.isEmpty || isDirectInsult(remaining) {
+            return ""
+        }
+        // Preserve original greeting elongation (e.g. "yooooo raven") if only the insult suffix was stripped
+        if let firstInsultRange = directInsultPatterns.compactMap({ draft.range(of: $0, options: .regularExpression) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+            let prefix = String(draft[..<firstInsultRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",!")))
+            let suffixRaw = String(draft[firstInsultRange.upperBound...])
+            var suffixClean = collapseElongations(suffixRaw)
+            for pat in directInsultPatterns {
+                suffixClean = suffixClean.replacingOccurrences(of: pat, with: "", options: .regularExpression)
+            }
+            let suffix = suffixClean.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",!?")))
+            let merged = [prefix, suffix].filter { !$0.isEmpty }.joined(separator: " ")
+            if !merged.isEmpty && !isDirectInsult(merged) {
+                return merged
+            }
+        }
+        return remaining
+    }
+
     private struct SentRecord {
         let timestamp: Date
     }
@@ -50,6 +119,11 @@ public final class Tier0Engine: @unchecked Sendable {
         let draft = request.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         var findings: [ReasonFinding] = []
         var severity: SeverityClass = .c0
+        // Catch direct address locally, even for short drafts that skip model review.
+        if Self.softenedDraft(draft) != nil {
+            findings.append(ReasonFinding(code: .insultPerson, detail: "Direct insult"))
+            severity = .c2
+        }
 
         let key = request.conversation.entityKey.lowercased()
         let windowSec: TimeInterval = request.conversation.kind == .dm ? 45.0 : 60.0
@@ -142,9 +216,8 @@ public final class Tier0Engine: @unchecked Sendable {
     // MARK: - Detectors
 
     private func isShortCorrection(_ draft: String) -> Bool {
-        if draft.hasPrefix("*") { return true }
-        let words = draft.split(whereSeparator: { $0.isWhitespace })
-        return words.count <= 2 && draft.count <= 18
+        // Only explicit `*typo` corrections bypass the burst buffer — short rapid spam ("fds", "fsd", "f") MUST be held!
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("*")
     }
 
     private func matchHardBlocklist(draft: String, blocklist: [String]) -> String? {

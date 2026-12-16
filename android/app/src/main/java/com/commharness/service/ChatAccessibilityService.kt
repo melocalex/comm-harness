@@ -1,17 +1,18 @@
 package com.commharness.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -32,6 +33,7 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -50,12 +52,12 @@ class ChatAccessibilityService : AccessibilityService() {
     private var summaryView: TextView? = null
     private var replyView: TextView? = null
     private var waitBtn: Button? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var lastRoomKey: String = ""
     private var currentBrief: ProactiveRoomBrief? = null
     private var currentStealth: Boolean = true
     private var expanded: Boolean = false
+    private var activeBriefJob: Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -102,7 +104,8 @@ class ChatAccessibilityService : AccessibilityService() {
             keyStrength = "title",
         )
 
-        scope.launch {
+        activeBriefJob?.cancel()
+        activeBriefJob = scope.launch {
             val client = HarnessApiClient(
                 macBridgeBaseUrl = macUrl,
                 bridgeToken = token,
@@ -110,8 +113,10 @@ class ChatAccessibilityService : AccessibilityService() {
                 voiceGuide = voiceGuide,
             )
             val brief = client.fetchProactiveBrief(conv, recentMsgs)
-            currentBrief = brief
-            updatePillUI(brief, stealth)
+            if (roomKey == lastRoomKey) {
+                currentBrief = brief
+                updatePillUI(brief, stealth)
+            }
         }
     }
 
@@ -267,18 +272,17 @@ class ChatAccessibilityService : AccessibilityService() {
 
         val roomTitle = brief.roomTitle
         val stealth = currentStealth
-        mainHandler.postDelayed({
-            runCatching {
-                val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                val notif = NotificationCompat.Builder(this, "wait_reminders")
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle(if (stealth) "Reminder" else "Ready to reply: $roomTitle")
-                    .setContentText(if (stealth) "Check saved note" else "Wait window (${mins}m) finished. Review calmly before replying.")
-                    .setAutoCancel(true)
-                    .build()
-                nm.notify(roomTitle.hashCode(), notif)
-            }
-        }, mins * 60_000L)
+        val intent = Intent(this, WaitReminderReceiver::class.java).apply {
+            putExtra("roomTitle", roomTitle)
+            putExtra("stealth", stealth)
+            putExtra("mins", mins)
+        }
+        val pending = PendingIntent.getBroadcast(
+            this, roomTitle.hashCode(), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
+        alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + mins * 60_000L, pending)
     }
 
     /** Replaces editable input text safely — NEVER clicks Send. Falls back to clipboard copy. */

@@ -1,0 +1,16 @@
+{
+  "name": "cguard-extension",
+  "version": "0.2.0",
+  "private": true,
+  "description": "CGuard Chrome Extension MV3 build and verification tooling",
+  "scripts": {
+    "test:unit": "node --test test/core-fallback.test.mjs test/review-policy.test.mjs",
+    "test:browser": "node test/review.browser.mjs",
+    "test:packaged": "node test/packaged-slack.e2e.mjs",
+    "build": "node scripts/build-extension.mjs",
+    "verify": "npm run build && npm run test:unit && npm run test:browser && npm run test:packaged"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.51.1"
+  }
+}

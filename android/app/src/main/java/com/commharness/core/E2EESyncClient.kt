@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
@@ -27,6 +28,7 @@ data class PortableVaultBundle(
     val schemaVersion: Int = 2,
     val exportedAt: String = "",
     val machineName: String = "android",
+    val profiles: List<JsonObject> = emptyList(),
     val memories: List<MemoryItem> = emptyList(),
     val decisions: List<DecisionRecord> = emptyList(),
     val openLoops: List<OpenLoopItem> = emptyList(),

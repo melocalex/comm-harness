@@ -30,6 +30,7 @@ data class OpenLoopItem(
     val details: String = "",
     val status: String = "open", // open | waiting | solved
     val resolutionNote: String? = null,
+    val tags: List<String> = emptyList(),
     val createdAt: String,
     val updatedAt: String,
 )
@@ -59,6 +60,9 @@ data class DecisionRecord(
     val choice: String = "wait", // act_now | wait | no_action | undecided
     val status: String = "waiting",
     val reasoning: String = "",
+    val waitUntil: String? = null,
+    val outcome: String? = null,
+    val tags: List<String> = emptyList(),
     val createdAt: String,
     val updatedAt: String,
 )

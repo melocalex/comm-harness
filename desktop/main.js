@@ -124,8 +124,8 @@ async function ensureSwiftDaemon() {
 
   const repoRoot = path.resolve(__dirname, "..");
   const candidates = [
-    "/Applications/Draft Helper.app/Contents/MacOS/CommHarnessApp",
-    path.join(repoRoot, "macos", "build", "Draft Helper.app", "Contents", "MacOS", "CommHarnessApp"),
+    "/Applications/CGuard.app/Contents/MacOS/CommHarnessApp",
+    path.join(repoRoot, "macos", "build", "CGuard.app", "Contents", "MacOS", "CommHarnessApp"),
     path.join(repoRoot, "macos", ".build", "release", "CommHarnessApp"),
     path.join(repoRoot, "macos", ".build", "debug", "CommHarnessApp"),
   ];
@@ -153,6 +153,7 @@ function createMainWindow() {
     height: 800,
     minWidth: 960,
     minHeight: 640,
+    title: "CGuard",
     backgroundColor: "#0f0f0f",
     vibrancy: "under-window",
     visualEffectState: "active",
@@ -179,16 +180,16 @@ function createMainWindow() {
 }
 
 function createHUDWindow() {
-  const display = screen.getPrimaryDisplay();
-  const { width, height } = display.workAreaSize;
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const { x: areaX, y: areaY, width, height } = display.workArea;
   const hudW = 330;
   const hudH = 88;
 
   hudWindow = new BrowserWindow({
     width: hudW,
     height: hudH,
-    x: width - hudW - 18,
-    y: height - hudH - 18,
+    x: areaX + width - hudW - 18,
+    y: areaY + height - hudH - 18,
     frame: false,
     transparent: true,
     hasShadow: true,
@@ -231,7 +232,7 @@ function setupTray() {
   const emptyIcon = nativeImage.createEmpty();
   tray = new Tray(emptyIcon);
   updateTrayTitle();
-  tray.setToolTip("Draft Helper (⌘⇧Space)");
+  tray.setToolTip("CGuard (⌘⇧Space)");
 
   const rebuildMenu = () => {
     const menu = Menu.buildFromTemplate([
@@ -258,7 +259,7 @@ function setupTray() {
       },
       { type: "separator" },
       {
-        label: "Quit Draft Helper",
+        label: "Quit CGuard",
         click: () => {
           isQuitting = true;
           app.quit();
@@ -355,13 +356,15 @@ ipcMain.handle("hud:pushDecision", (_event, decision) => {
 
 ipcMain.handle("hud:resize", (_event, { width, height }) => {
   if (hudWindow && !hudWindow.isDestroyed()) {
-    const display = screen.getPrimaryDisplay();
-    const area = display.workAreaSize;
+    const display = screen.getDisplayMatching(hudWindow.getBounds());
+    const area = display.workArea;
+    const safeWidth = Math.max(280, Math.min(Number(width) || 340, area.width - 24));
+    const safeHeight = Math.max(72, Math.min(Number(height) || 76, area.height - 24));
     hudWindow.setBounds({
-      x: area.width - width - 18,
-      y: area.height - height - 18,
-      width,
-      height,
+      x: area.x + area.width - safeWidth - 18,
+      y: area.y + area.height - safeHeight - 18,
+      width: safeWidth,
+      height: safeHeight,
     });
   }
   return { ok: true };

@@ -5,7 +5,7 @@ import Foundation
 
 /// Fail-open keyboard gate using CGEventTap.
 /// Invariants:
-/// - Callback does zero I/O and returns immediately (< 1ms).
+/// - Keyboard events use cached policy. Flagged mouse clicks check the AX target.
 /// - Mechanical failure or timeout ALWAYS fails open (passthrough).
 /// - Global shortcuts: Cmd+Shift+H (Office Stealth toggle), Cmd+Shift+S (Scratchpad), Cmd+Shift+Opt+P (Panic).
 public final class KeyGate: @unchecked Sendable {
@@ -21,6 +21,8 @@ public final class KeyGate: @unchecked Sendable {
     private var _panic: Bool = false
     private var _lastBurstReturnTime: Date = .distantPast
     private var _activeInSupportedApp: Bool = false
+    private var _isProcessingDraft: Bool = false
+    private var _recentReturnTimes: [Date] = []
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -31,15 +33,52 @@ public final class KeyGate: @unchecked Sendable {
     public var onReadScreen: (@Sendable () -> Void)?
     public var onPanic: (@Sendable () -> Void)?
     public var onBurstHeld: (@Sendable () -> Void)?
+    public var onSyncReturnCheck: (@Sendable () -> ReturnPolicy?)?
+    public var onPasteDetected: (@Sendable () -> Void)?
     public var onReturnIntercepted: (@Sendable (ReturnPolicy) -> Void)?
     public var onReturnPassed: (@Sendable () -> Void)?
 
     public init() {}
 
-    public func updateState(policy: ReturnPolicy, activeInSupportedApp: Bool) {
+    private func isSlackSendButton(_ point: CGPoint) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.025)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+              let hit else { return false }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(hit, &pid) == .success,
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.tinyspeck.slackmacgap" else { return false }
+        AXUIElementSetMessagingTimeout(hit, 0.025)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(hit, kAXRoleAttribute as CFString, &value) == .success,
+              value as? String == "AXButton" else { return false }
+        for key in [kAXDescriptionAttribute, kAXTitleAttribute] {
+            if AXUIElementCopyAttributeValue(hit, key as CFString, &value) == .success,
+               let label = value as? String,
+               ["send", "send now", "send message", "enviar", "enviar agora", "enviar mensagem"].contains(
+                label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " ?"))) { return true }
+        }
+        return false
+    }
+
+    public func updateState(policy: ReturnPolicy, activeInSupportedApp: Bool, isProcessingDraft: Bool = false) {
         lock.lock()
         _policy = policy
         _activeInSupportedApp = activeInSupportedApp
+        _isProcessingDraft = isProcessingDraft
+        lock.unlock()
+    }
+
+    public func setProcessingDraft(_ processing: Bool) {
+        lock.lock()
+        _isProcessingDraft = processing
+        lock.unlock()
+    }
+
+    public func resetBurstWindow() {
+        lock.lock()
+        _recentReturnTimes.removeAll()
         lock.unlock()
     }
 
@@ -60,7 +99,7 @@ public final class KeyGate: @unchecked Sendable {
         guard AXIsProcessTrusted() else { return false }
         guard eventTap == nil else { return true }
 
-        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.leftMouseDown.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
 
         guard let tap = CGEvent.tapCreate(
@@ -120,6 +159,23 @@ public final class KeyGate: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
+        if type == .leftMouseDown {
+            lock.lock()
+            var policy = _policy
+            let checking = !_panic && _activeInSupportedApp
+            lock.unlock()
+            if checking && isSlackSendButton(event.location) {
+                if let syncCheck = onSyncReturnCheck, let livePolicy = syncCheck() {
+                    policy = livePolicy
+                }
+                if policy == .interceptPanel || policy == .interceptHardC3 {
+                    let cb = onReturnIntercepted
+                    DispatchQueue.main.async { cb?(policy) }
+                    return nil
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
         guard type == .keyDown else {
             return Unmanaged.passUnretained(event)
         }
@@ -156,6 +212,17 @@ public final class KeyGate: @unchecked Sendable {
             return nil
         }
 
+        // Detect Cmd+V (keyCode 9) in supported apps so pasted text is evaluated immediately (never blocks paste!)
+        if keyCode == 9 && flags.contains(.maskCommand) && !flags.contains(.maskControl) && !flags.contains(.maskAlternate) {
+            lock.lock()
+            let active = !_panic && _activeInSupportedApp
+            lock.unlock()
+            if active, let cb = onPasteDetected {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { cb() }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
         // Return / Enter key (36 = Return, 76 = Numpad Enter) without Shift/Ctrl/Opt/Cmd
         guard keyCode == 36 || keyCode == 76 else {
             return Unmanaged.passUnretained(event)
@@ -172,37 +239,48 @@ public final class KeyGate: @unchecked Sendable {
 
         lock.lock()
         let panic = _panic
-        let active = _activeInSupportedApp
-        let policy = _policy
-        let lastBurstReturn = _lastBurstReturnTime
+        var active = _activeInSupportedApp
+        var policy = _policy
+        let isProcessing = _isProcessingDraft
+        let now = Date()
+        _recentReturnTimes = _recentReturnTimes.filter { now.timeIntervalSince($0) <= 30.0 }
+        let recentCount = _recentReturnTimes.count
         lock.unlock()
 
-        if panic || !active {
+        if panic {
+            return Unmanaged.passUnretained(event)
+        }
+
+        // 1. Synchronous send-time check (bounded 30ms AX timeout) so fast typing / immediate paste + Return
+        // can NEVER outrun the debounce/polling loop or bypass Gemini verification!
+        if let syncCheck = onSyncReturnCheck, let livePolicy = syncCheck() {
+            policy = livePolicy
+            active = true
+        } else if active && isProcessing && policy == .pass {
+            // Hold Return while a draft check is still in flight
+            policy = .interceptPanel
+        } else if active && policy == .pass && recentCount >= 2 {
+            // Synchronous rapid-burst guard: 3rd+ Return within 30s is immediately held right inside the tap!
+            policy = .interceptPanel
+            let cb = onBurstHeld
+            DispatchQueue.main.async { cb?() }
+            return nil
+        }
+
+        if !active {
             return Unmanaged.passUnretained(event)
         }
 
         switch policy {
         case .pass:
+            lock.lock()
+            _recentReturnTimes.append(now)
+            lock.unlock()
             let cb = onReturnPassed
             DispatchQueue.main.async { cb?() }
             return Unmanaged.passUnretained(event)
 
         case .holdBurstNewline:
-            let now = Date()
-            // Double-Return within 700ms sends the combined block!
-            if now.timeIntervalSince(lastBurstReturn) <= 0.7 {
-                lock.lock()
-                _lastBurstReturnTime = .distantPast
-                _policy = .pass
-                lock.unlock()
-                let cb = onReturnPassed
-                DispatchQueue.main.async { cb?() }
-                return Unmanaged.passUnretained(event)
-            }
-            lock.lock()
-            _lastBurstReturnTime = now
-            lock.unlock()
-            injectShiftReturn()
             let cb = onBurstHeld
             DispatchQueue.main.async { cb?() }
             return nil
@@ -211,6 +289,19 @@ public final class KeyGate: @unchecked Sendable {
             let cb = onReturnIntercepted
             DispatchQueue.main.async { cb?(policy) }
             return nil
+        }
+    }
+
+    /// Injects a clean Return keystroke tagged with 0xC044 (ignored by our own tap) after async AI clearance passes.
+    public func postVerifiedReturn() {
+        let src = CGEventSource(stateID: .hidSystemState)
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true) {
+            down.setIntegerValueField(.eventSourceUserData, value: 0xC044)
+            down.post(tap: .cgSessionEventTap)
+        }
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
+            up.setIntegerValueField(.eventSourceUserData, value: 0xC044)
+            up.post(tap: .cgSessionEventTap)
         }
     }
 

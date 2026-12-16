@@ -88,7 +88,8 @@ public enum ScreenLayoutParser {
         "search", "buscar", "pesquisar", "threads", "huddles", "drafts & sent",
         "channels", "canais", "canales", "direct messages", "mensagens diretas",
         "reply", "responder", "edit", "editar", "delete", "apagar", "eliminar",
-        "send", "enviar", "online", "typing...", "digitando...", "escribiendo..."
+        "send", "enviar", "online", "typing...", "digitando...", "escribiendo...",
+        "new messages", "novas mensagens", "mensagens não lidas", "menções não lidas"
     ]
 
     public static func parse(
@@ -120,6 +121,15 @@ public enum ScreenLayoutParser {
         var chatBoxes: [OCRBox] = []
         var draftBoxes: [OCRBox] = []
 
+        // Slack's global search bar and sticky admin banners sit above/below the real
+        // conversation. Anchor composer detection on the app's own placeholder instead
+        // of assuming the lowest OCR line is the draft.
+        let composerAnchor = sorted.first(where: { box in
+            guard box.x > 0.38, box.midY < 0.45 else { return false }
+            let norm = SecondBrainRAG.normalize(box.text)
+            return composerPlaceholders.contains(where: { norm.hasPrefix(SecondBrainRAG.normalize($0)) })
+        })
+
         for box in sorted {
             if hasSidebar && box.maxX <= sidebarCutoffX + 0.03 {
                 ignoredSidebarCount += 1
@@ -130,15 +140,22 @@ public enum ScreenLayoutParser {
             if box.midY >= 0.86 {
                 headerBoxes.append(box)
                 debugRegions.append(OCRDebugRegion(box: box, zone: .header))
-            } else if box.midY <= 0.15 {
+            } else if box.midY <= 0.15 || (composerAnchor != nil && box.x > sidebarCutoffX + 0.12 && abs(box.midY - composerAnchor!.midY) <= 0.12) {
                 let norm = SecondBrainRAG.normalize(box.text)
                 let isPlaceholder = composerPlaceholders.contains(where: { norm.hasPrefix(SecondBrainRAG.normalize($0)) })
-                let isNoise = uiChromeNoise.contains(norm)
+                let isNoise = isChromeNoise(norm)
                 if isPlaceholder || isNoise {
                     debugRegions.append(OCRDebugRegion(box: box, zone: .ignored))
                 } else {
                     draftBoxes.append(box)
                     debugRegions.append(OCRDebugRegion(box: box, zone: .draft))
+                }
+            } else if box.midY <= 0.35 {
+                let norm = SecondBrainRAG.normalize(box.text)
+                if isChromeNoise(norm) {
+                    debugRegions.append(OCRDebugRegion(box: box, zone: .ignored))
+                } else {
+                    chatBoxes.append(box)
                 }
             } else {
                 chatBoxes.append(box)
@@ -146,8 +163,10 @@ public enum ScreenLayoutParser {
         }
 
         // Extract room title from top header (preferring leftmost meaningful line in main pane)
-        let headerTitle = headerBoxes
-            .filter { !uiChromeNoise.contains(SecondBrainRAG.normalize($0.text)) && $0.text.count <= 60 }
+        let meaningfulHeaders = headerBoxes
+            .filter { $0.x > sidebarCutoffX + 0.03 && !isChromeNoise(SecondBrainRAG.normalize($0.text)) && $0.text.count <= 60 }
+        let mainPaneHeaders = meaningfulHeaders.filter { $0.x > sidebarCutoffX + 0.20 }
+        let headerTitle = (mainPaneHeaders.isEmpty ? meaningfulHeaders : mainPaneHeaders)
             .sorted { $0.x < $1.x }
             .first?.text
         let detectedRoomTitle = (headerTitle?.isEmpty == false ? headerTitle! : windowTitle)
@@ -185,6 +204,15 @@ public enum ScreenLayoutParser {
             matchedPeople: matchedPeople,
             debugRegions: debugRegions
         )
+    }
+
+    private static func isChromeNoise(_ normalized: String) -> Bool {
+        if uiChromeNoise.contains(normalized) { return true }
+        let fragments = [
+            "pesquisar ", "search ", "configurar agora", "autenticacao", "autenticação",
+            "novos itens", "mensagens não lidas", "menções não lidas", "rascunhos e enviados"
+        ]
+        return fragments.contains(where: { normalized.contains(SecondBrainRAG.normalize($0)) })
     }
 
     private static func parseMainChat(

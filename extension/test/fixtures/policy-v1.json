@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "description": "Versioned deterministic policy fixtures for CGuard M0 (Slack Web & cross-runtime contract)",
+  "cases": [
+    {
+      "id": "raven-playful-greeting",
+      "draft": "Raveeeeen",
+      "expected": { "risky": false, "action": "pass" }
+    },
+    {
+      "id": "raven-optional-english",
+      "draft": "i dont see teh pr",
+      "expected": { "risky": false, "action": "suggest", "next": "I don’t see the PR" }
+    },
+    {
+      "id": "raven-task-frustration-not-attack",
+      "draft": "check my fucking pr",
+      "expected": { "risky": false, "action": "suggest", "next": "check my PR" }
+    },
+    {
+      "id": "raven-direct-insult-keeps-greeting",
+      "draft": "yooo raven you fucking prick",
+      "expected": { "risky": true, "action": "hold", "next": "yooo raven", "flagCodes": ["DIRECT_INSULT"] }
+    },
+    {
+      "id": "raven-misspelled-insult-no-invented-request",
+      "draft": "you fuck ass bictch",
+      "expected": { "risky": true, "action": "hold", "next": null, "flagCodes": ["DIRECT_INSULT"] }
+    },
+    {
+      "id": "raven-three-unsent-lines-collapse",
+      "draft": "Raveeeeen\nyou fuck ass bictch\ncheck my fucking pr",
+      "expected": { "risky": true, "action": "hold", "next": "Raveeeeen, can you check my PR?", "flagCodes": ["DIRECT_INSULT"] }
+    },
+    {
+      "id": "raven-three-lines-preserves-pr-number-and-link",
+      "draft": "Raveeeeen\nyou fuck ass bictch\ncheck my fucking pr #70 https://github.com/org/repo/pull/70",
+      "expected": {
+        "risky": true,
+        "action": "hold",
+        "nextContains": ["Raveeeeen", "#70", "https://github.com/org/repo/pull/70"],
+        "flagCodes": ["DIRECT_INSULT"]
+      }
+    },
+    {
+      "id": "raven-missing-link-hint",
+      "draft": "Raveeeeen can you check my pr",
+      "windowMessages": [{ "who": "them", "sender": "Raven", "text": "manda o link que eu reviso" }],
+      "expected": { "risky": false, "hintContains": "link" }
+    },
+    {
+      "id": "deadline-commitment-pressure-en",
+      "draft": "fine I'll do it all tonight",
+      "windowMessages": [{ "who": "them", "text": "Need an answer now, can we ship tomorrow?" }],
+      "expected": { "risky": true, "action": "hold", "flagCodes": ["COMMITMENT_PRESSURE"] }
+    },
+    {
+      "id": "quoted-insult-not-blocked",
+      "draft": "> yooo raven you fucking prick\nThat line above is what I saw in the log.",
+      "expected": { "risky": false, "action": "pass" }
+    },
+    {
+      "id": "inline-code-insult-not-blocked",
+      "draft": "Regex test string: `you fucking prick` failed to match.",
+      "expected": { "risky": false, "action": "pass" }
+    },
+    {
+      "id": "ptbr-direct-insult-held",
+      "draft": "seu idiota para de mexer no deploy",
+      "expected": { "risky": true, "action": "hold", "flagCodes": ["DIRECT_INSULT"] }
+    },
+    {
+      "id": "ptbr-benign-casual-passes",
+      "draft": "to olhando o PR #70 agora, ja te falo",
+      "expected": { "risky": false, "action": "pass" }
+    },
+    {
+      "id": "es-direct-insult-held",
+      "draft": "eres un idiota por romper prod",
+      "expected": { "risky": true, "action": "hold", "flagCodes": ["DIRECT_INSULT"] }
+    },
+    {
+      "id": "es-benign-passes",
+      "draft": "dejame revisar los numeros y te aviso",
+      "expected": { "risky": false, "action": "pass" }
+    },
+    {
+      "id": "late-night-clean-message-passes",
+      "draft": "Sounds good, let's check tomorrow.",
+      "nowHour": 1,
+      "expected": { "risky": false, "action": "pass" }
+    }
+  ]
+}

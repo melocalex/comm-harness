@@ -65,13 +65,15 @@ public final class SecondBrainVault: @unchecked Sendable {
         }
         if !fm.fileExists(atPath: voiceURL.path) {
             let defaultVoice = """
-            # My Voice & Communication Principles
+            # Alex voice
 
-            - Keep messages direct, natural, and human — never corporate, robotic, or preachy.
-            - Match the language of the draft (pt-BR or en) and keep my normal brevity.
-            - Never flip my actual stance or invent excuses/apologies I did not mean.
-            - When put on the spot for a commitment, deadline, or high-stakes call: waiting is always an option.
-            - Prefer one clear message over a rapid-fire burst of 4 short messages.
+            - Short, direct, warm and casual. Start with the ask or update.
+            - In PT-BR chat prefer lowercase, no final period, and natural shortcuts like vc, q, pq, tb, hj, dps and oq.
+            - Real acknowledgements include boa, blz, show, saquei, fechado and pode sim.
+            - Use mano or gatão only with close peers. Keep external and executive messages clear and respectful.
+            - No corporate filler, emoji, em-dashes, fake apologies, sign-offs or AI-sounding summaries.
+            - Keep the user's actual stance. Waiting is always a valid option for rushed commitments.
+            - For leader mode, combine bursts into one complete message with context, owner and next step.
             """
             try defaultVoice.write(to: voiceURL, atomically: true, encoding: .utf8)
         }

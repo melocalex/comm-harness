@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.text.InputType
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.commharness.core.E2EESyncClient
@@ -50,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 48)
+            setPadding(24, 36, 24, 32)
         }
 
         val title = TextView(this).apply {
@@ -67,12 +68,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         val macUrlInput = makeInput("Mac Bridge URL (e.g. http://100.x.y.z:48123)", prefs.getString("mac_bridge_url", ""))
-        val tokenInput = makeInput("Mac Bridge Token", prefs.getString("bridge_token", ""))
-        val geminiKeyInput = makeInput("Direct Gemini API Key (used when away from Mac)", prefs.getString("gemini_api_key", ""))
+        val tokenInput = makeSecretInput("Mac Bridge Token", prefs.getString("bridge_token", ""))
+        val geminiKeyInput = makeSecretInput("Direct Gemini API Key (used when away from Mac)", prefs.getString("gemini_api_key", ""))
         val syncUrlInput = makeInput("E2EE Sync Server URL", prefs.getString("sync_server_url", ""))
         val syncVaultInput = makeInput("Sync Vault ID", prefs.getString("sync_vault_id", ""))
-        val syncKeyInput = makeInput("Sync AES-256 Key (Base64)", prefs.getString("sync_key_b64", ""))
-        val syncTokenInput = makeInput("Sync Auth Token", prefs.getString("sync_auth_token", ""))
+        val syncKeyInput = makeSecretInput("Sync AES-256 Key (Base64)", prefs.getString("sync_key_b64", ""))
+        val syncTokenInput = makeSecretInput("Sync Auth Token", prefs.getString("sync_auth_token", ""))
+
+        val connectionLabel = sectionLabel("Connections")
+        val syncLabel = sectionLabel("Encrypted vault")
+        val privacyHint = TextView(this).apply {
+            text = "Keys stay on this device. Use HTTPS for a remote Mac or sync server."
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B8B94"))
+            setPadding(0, 2, 0, 12)
+        }
 
         val stealthSwitch = Switch(this).apply {
             text = "Office / Stealth Mode"
@@ -153,17 +163,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val protectedBtn = Button(this).apply {
+            text = "Open Protected Drafting Mode (Stronger Hold)"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, ProtectedDraftActivity::class.java))
+            }
+        }
+
         val a11yBtn = Button(this).apply {
-            text = "Enable Accessibility Service"
+            text = "Enable Accessibility Service (Advisory Overlay)"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
 
         listOf(
-            title, subtitle, pastePairingBtn,
+            title, subtitle, protectedBtn, pastePairingBtn, connectionLabel,
             macUrlInput, tokenInput, geminiKeyInput,
+            syncLabel,
             syncUrlInput, syncVaultInput, syncKeyInput, syncTokenInput,
+            privacyHint,
             stealthSwitch, saveBtn, syncPullBtn, a11yBtn, vaultInfo
         ).forEach { root.addView(it) }
 
@@ -178,5 +197,18 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
             textSize = 13f
+            setPadding(0, 8, 0, 8)
         }
+
+    private fun makeSecretInput(hintText: String, initial: String?): EditText =
+        makeInput(hintText, initial).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+
+    private fun sectionLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(Color.parseColor("#B8B8C2"))
+        setPadding(0, 18, 0, 4)
+    }
 }

@@ -59,6 +59,22 @@ public final class SlackAXAdapter: @unchecked Sendable {
         }
     }
 
+    @MainActor
+    public func composerFrame() -> CGRect? {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              Self.supportedBundles[app.bundleIdentifier ?? ""] != nil,
+              let rawFocused = focusedElement(of: AXUIElementCreateApplication(app.processIdentifier)),
+              let field = resolveComposerElement(from: rawFocused),
+              let top = NSScreen.screens.first?.frame.maxY else { return nil }
+        var raw: CFTypeRef?
+        var rect = CGRect.zero
+        guard AXUIElementCopyAttributeValue(field, "AXFrame" as CFString, &raw) == .success,
+              let raw, CFGetTypeID(raw) == AXValueGetTypeID(),
+              AXValueGetValue(raw as! AXValue, .cgRect, &rect) else { return nil }
+        rect.origin.y = top - rect.maxY
+        return rect
+    }
+
     public func captureFocusedSnapshot() -> AXSnapshot? {
         guard isAccessibilityGranted(prompt: false) else { return nil }
         guard let frontApp = NSWorkspace.shared.frontmostApplication,
@@ -86,9 +102,9 @@ public final class SlackAXAdapter: @unchecked Sendable {
     }
 
     /// Replaces the text in the currently focused Slack/Discord composer without sending.
-    /// Saves & restores clipboard when falling back to select-all + paste.
+    /// Verifies target app, focused AXTextArea, and optional expectedOriginal before writing to prevent wrong-window edits.
     @MainActor
-    public func replaceFocusedDraft(with newText: String) -> Bool {
+    public func replaceFocusedDraft(with newText: String, expectedOriginal: String? = nil) -> Bool {
         guard isAccessibilityGranted(prompt: false) else { return false }
         guard let frontApp = NSWorkspace.shared.frontmostApplication,
               let bundleId = frontApp.bundleIdentifier,
@@ -97,24 +113,33 @@ public final class SlackAXAdapter: @unchecked Sendable {
         }
 
         let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
-        if let focused = focusedElement(of: appElement) {
-            let status = AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, newText as CFTypeRef)
-            if status == .success {
-                if let verify = readStringAttribute(focused, attribute: kAXValueAttribute as CFString), verify == newText {
-                    return true
-                }
+        guard let rawFocused = focusedElement(of: appElement),
+              let focused = resolveComposerElement(from: rawFocused) else {
+            return false
+        }
+
+        if let expectedOriginal {
+            let liveText = (readStringAttribute(focused, attribute: kAXValueAttribute as CFString) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if liveText != expectedOriginal.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return false
             }
         }
 
-        // Safe clipboard fallback: snapshot -> Cmd+A -> Cmd+V -> restore clipboard after 250ms
+        let status = AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, newText as CFTypeRef)
+        if status == .success,
+           let verify = readStringAttribute(focused, attribute: kAXValueAttribute as CFString),
+           verify == newText {
+            return true
+        }
+
+        // Verified Electron fallback (Slack Desktop contenteditable often rejects direct AXValue writes):
+        // Only runs after frontmost app + focused AXTextArea + original text were verified above, and restores clipboard!
         let pasteboard = NSPasteboard.general
         let previousString = pasteboard.string(forType: .string)
         pasteboard.clearContents()
         pasteboard.setString(newText, forType: .string)
-
         sendKeyStroke(keyCode: 0, flags: .maskCommand)  // Cmd+A
         sendKeyStroke(keyCode: 9, flags: .maskCommand)  // Cmd+V
-
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             if let previousString {
                 pasteboard.clearContents()
@@ -122,6 +147,62 @@ public final class SlackAXAdapter: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    /// Fast (< 30ms timeout) synchronous live draft read for Return-key interception in Slack/Discord.
+    public func readLiveDraftFast(timeoutSeconds: Float = 0.03) -> String? {
+        guard isAccessibilityGranted(prompt: false),
+              let frontApp = NSWorkspace.shared.frontmostApplication,
+              let bundleId = frontApp.bundleIdentifier,
+              Self.supportedBundles[bundleId] != nil else {
+            return nil
+        }
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, timeoutSeconds)
+        return readFocusedInputText(appElement: appElement)
+    }
+
+    /// Walks up to 3 parent levels in Electron/Chromium AX trees so pasting into a nested
+    /// `<p>` (`AXGroup`) or `AXStaticText` inside Slack's `.ql-editor` still resolves the outer `AXTextArea` composer.
+    private func resolveComposerElement(from focused: AXUIElement) -> AXUIElement? {
+        var cur: AXUIElement? = focused
+        var candidate: AXUIElement? = !isExcludedAXField(focused) ? focused : nil
+        for _ in 0..<4 {
+            guard let el = cur else { break }
+            let role = readStringAttribute(el, attribute: kAXRoleAttribute as CFString) ?? ""
+            if role == "AXTextArea" || role == "AXTextField" {
+                return isSearchField(el) ? nil : el
+            }
+            if candidate == nil && !isExcludedAXField(el) {
+                candidate = el
+            }
+            var parentRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+               let parentRef {
+                cur = (parentRef as! AXUIElement)
+            } else {
+                break
+            }
+        }
+        return candidate
+    }
+
+    private func isSearchField(_ element: AXUIElement) -> Bool {
+        let desc = (readStringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? "").lowercased()
+        let placeholder = (readStringAttribute(element, attribute: "AXPlaceholderValue" as CFString) ?? "").lowercased()
+        let combined = desc + " " + placeholder
+        return combined.contains("search") || combined.contains("pesquisar") || combined.contains("buscar") || combined.contains("encontrar")
+    }
+
+    private func isExcludedAXField(_ element: AXUIElement) -> Bool {
+        let role = (readStringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? "")
+        let subrole = (readStringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? "").lowercased()
+        let roleDesc = (readStringAttribute(element, attribute: kAXRoleDescriptionAttribute as CFString) ?? "").lowercased()
+        let isTextLike = role == "AXTextArea" || role == "AXTextField" || role == "AXComboBox"
+            || (role == "AXGroup" && (roleDesc.contains("text") || roleDesc.contains("edit") || subrole.contains("text")))
+            || role == "AXStaticText"
+        if !isTextLike { return true }
+        return isSearchField(element)
     }
 
     private func readFocusedWindowTitle(appElement: AXUIElement) -> String? {
@@ -140,19 +221,42 @@ public final class SlackAXAdapter: @unchecked Sendable {
     }
 
     private func readFocusedInputText(appElement: AXUIElement) -> String? {
-        guard let focused = focusedElement(of: appElement) else { return nil }
-        if let val = readStringAttribute(focused, attribute: kAXValueAttribute as CFString), !val.isEmpty {
+        guard let rawFocused = focusedElement(of: appElement),
+              let focused = resolveComposerElement(from: rawFocused) else { return nil }
+        let placeholder = (readStringAttribute(focused, attribute: "AXPlaceholderValue" as CFString) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let val = readStringAttribute(focused, attribute: kAXValueAttribute as CFString)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !val.isEmpty, val != placeholder {
             return val
         }
-        // Some Electron/Slack rich text editors expose text on child static text nodes
-        var childrenRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(focused, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-           let children = childrenRef as? [AXUIElement] {
-            let joined = children.compactMap { readStringAttribute($0, attribute: kAXValueAttribute as CFString) }
-                .joined(separator: "\n")
-            if !joined.isEmpty { return joined }
+
+        // Electron / Slack Quill (.ql-editor) often nests text 2-3 levels deep:
+        // AXTextArea -> AXGroup (<p>) -> AXStaticText
+        var parts: [String] = []
+        func collect(_ el: AXUIElement, depth: Int) {
+            if depth > 4 || parts.count >= 20 { return }
+            let role = readStringAttribute(el, attribute: kAXRoleAttribute as CFString) ?? ""
+            if role == (kAXStaticTextRole as String) {
+                if let t = readStringAttribute(el, attribute: kAXValueAttribute as CFString)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !t.isEmpty, t != placeholder {
+                    parts.append(t)
+                }
+                return
+            }
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                for child in children.prefix(24) {
+                    collect(child, depth: depth + 1)
+                }
+            }
         }
-        return nil
+        collect(focused, depth: 0)
+        let joined = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.isEmpty ? nil : joined
     }
 
     private func readStringAttribute(_ element: AXUIElement, attribute: CFString) -> String? {

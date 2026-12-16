@@ -3,22 +3,30 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Draft Helper</title>
+    <title>CGuard</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="app-root">
       <aside class="sidebar">
         <div class="sidebar-drag">
-          <span id="appTitle">Draft Helper</span>
+          <div class="brand-lockup">
+            <span class="brand-mark">·</span>
+            <span>
+              <small>COMMUNICATION GATE</small>
+              <strong id="appTitle">CGuard</strong>
+            </span>
+          </div>
         </div>
 
         <nav class="nav">
-          <button class="nav-item active" data-tab="simulator" type="button">Room Simulator</button>
-          <button class="nav-item" data-tab="people" type="button">People &amp; Teams</button>
-          <button class="nav-item" data-tab="brain" type="button">Second Brain</button>
-          <button class="nav-item" data-tab="coach" type="button">Coach Drills</button>
-          <button class="nav-item" data-tab="settings" type="button">Settings</button>
+          <div class="nav-label">WORKSPACE</div>
+          <button class="nav-item active" data-tab="live" type="button"><span class="nav-glyph">●</span><span><b>Live gate</b><small>your real chats</small></span></button>
+          <button class="nav-item" data-tab="people" type="button"><span class="nav-glyph">◎</span><span><b>People map</b><small>rooms &amp; relationships</small></span></button>
+          <button class="nav-item" data-tab="brain" type="button"><span class="nav-glyph">⌁</span><span><b>Second Brain</b><small>loops · decisions · voice</small></span></button>
+          <div class="nav-label nav-label-spaced">PRACTICE</div>
+          <button class="nav-item" data-tab="coach" type="button"><span class="nav-glyph">△</span><span><b>Practice</b><small>PAUSE drills · simulator</small></span></button>
+          <button class="nav-item" data-tab="settings" type="button"><span class="nav-glyph">⌘</span><span><b>System</b><small>runtime &amp; sync</small></span></button>
         </nav>
 
         <div class="sidebar-bottom">
@@ -30,16 +38,82 @@
             <span>Office Mode (⌘⇧H)</span>
             <input id="globalStealthToggle" type="checkbox" checked />
           </label>
-          <div class="conn-line" id="connStatus">Connecting…</div>
-          <div class="muted text-xs">⌘⇧Space toggle · ⌘⇧R OCR</div>
+          <div class="conn-line" id="connStatus"><span class="status-dot"></span>Connecting…</div>
+          <div class="shortcut-note"><kbd>⌘⇧Space</kbd> studio <span>·</span> <kbd>⌘⇧R</kbd> read room</div>
         </div>
       </aside>
 
       <main class="main-area">
-        <!-- TAB 1: DYNAMIC LIVE ROOM SIMULATOR -->
-        <section class="tab-panel active" id="tab-simulator">
+        <!-- TAB 1: REAL CHAT CONTROL CENTER -->
+        <section class="tab-panel active" id="tab-live">
           <header class="topbar">
-            <select id="simScenario" class="select"></select>
+            <div class="view-heading">
+              <span class="eyebrow">LIVE GATE</span>
+              <h1>Working beside your chats</h1>
+            </div>
+            <div class="spacer"></div>
+            <button id="btnLiveRead" class="btn btn-primary" type="button"><span class="btn-dot"></span>Read active chat</button>
+          </header>
+
+          <div class="content-scroll live-home">
+            <section class="live-hero panel-box">
+              <div>
+                <span class="eyebrow">PRIVATE LOCAL LAYER</span>
+                <h2>Draft in Slack, WhatsApp, or Telegram. The gate stays beside you.</h2>
+                <p class="muted">Comm Harness does not replace your chat app and does not make you chat here. It watches the active room only when needed, evaluates the draft before send, and gives you a quiet option to keep, tighten, buy time, or wait.</p>
+              </div>
+              <div class="live-hero-mark"><span class="status-dot"></span><strong>armed</strong><small>fail-open</small></div>
+            </section>
+
+            <div class="live-grid">
+              <section class="panel-box live-section">
+                <div class="section-heading"><div><span class="eyebrow">CONNECTED SURFACES</span><h2>Where the gate can work</h2></div><span class="tag ok">local bridge</span></div>
+                <div class="integration-list">
+                  <div class="integration-row"><span class="integration-icon slack">S</span><div><strong>Slack Desktop</strong><small>Screen reader + Accessibility permission</small></div><span class="integration-status">available</span></div>
+                  <div class="integration-row"><span class="integration-icon slack">S</span><div><strong>Slack Web</strong><small>Chrome extension reads the current channel</small></div><span class="integration-status">extension</span></div>
+                  <div class="integration-row"><span class="integration-icon whatsapp">W</span><div><strong>WhatsApp Web</strong><small>Chrome extension reads the active conversation</small></div><span class="integration-status">extension</span></div>
+                  <div class="integration-row"><span class="integration-icon telegram">T</span><div><strong>Telegram Web</strong><small>Chrome extension reads the active conversation</small></div><span class="integration-status">extension</span></div>
+                </div>
+              </section>
+
+              <section class="panel-box live-section">
+                <div class="section-heading"><div><span class="eyebrow">WHAT HAPPENS</span><h2>One flow, wherever you type</h2></div></div>
+                <ol class="live-steps">
+                  <li><b>1</b><span><strong>You type in the real app</strong><small>Slack, WhatsApp, or Telegram keeps ownership of the message.</small></span></li>
+                  <li><b>2</b><span><strong>The gate reads the room</strong><small>Recent messages, audience, heat, and your draft stay local first.</small></span></li>
+                  <li><b>3</b><span><strong>Send stays yours</strong><small>If the draft is fine, Enter sends normally. If risky, a small chip opens options.</small></span></li>
+                </ol>
+              </section>
+            </div>
+
+            <section class="panel-box live-section live-actions">
+              <div class="section-heading"><div><span class="eyebrow">CONTROL THE LAYER</span><h2>Runtime controls</h2></div><span id="liveRuntimeStatus" class="muted">Checking local bridge…</span></div>
+              <div class="action-grid">
+                <button id="btnLiveAccessibility" class="btn" type="button">Grant Accessibility</button>
+                <button id="btnLiveScreen" class="btn" type="button">Grant Screen Reading</button>
+                <button id="btnLivePractice" class="btn" type="button">Open Practice Simulator</button>
+              </div>
+              <p class="muted text-xs">The simulator is deliberately separate. Use it to test pressure scenarios and voice behavior; it is not the production chat surface.</p>
+            </section>
+
+            <section id="liveReadPanel" class="panel-box live-section live-read-panel hidden">
+              <div class="section-heading"><div><span class="eyebrow">LAST LIVE READ</span><h2 id="liveReadTitle">Active chat</h2></div><span id="liveReadMeta" class="muted">—</span></div>
+              <div id="liveReadBrief" class="live-read-brief muted">Read an active Slack, WhatsApp, or Telegram window to see the room context here.</div>
+              <div id="liveReadMessages" class="live-read-messages"></div>
+              <div id="liveReadDraft" class="live-read-draft hidden"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- TAB 2: DYNAMIC ROOM SIMULATOR / PRACTICE -->
+        <section class="tab-panel" id="tab-simulator">
+          <header class="topbar">
+            <div class="view-heading">
+              <span class="eyebrow">LIVE WORKBENCH</span>
+              <h1>Room desk</h1>
+            </div>
+            <div class="topbar-divider"></div>
+            <select id="simScenario" class="select scenario-select"></select>
             <select id="simLang" class="select select-sm">
               <option value="en">EN</option>
               <option value="pt">PT-BR</option>
@@ -51,18 +125,20 @@
             </select>
             <button id="btnResetSim" class="btn" type="button">Reset</button>
             <div class="spacer"></div>
-            <button id="btnOpenMock" class="btn" type="button">Mock Chat</button>
-            <button id="btnReadScreen" class="btn btn-primary" type="button">Read Screen (OCR)</button>
+            <button id="btnOpenMock" class="btn" type="button">Open mock</button>
+            <button id="btnReadScreen" class="btn btn-primary" type="button"><span class="btn-dot"></span>Read room</button>
           </header>
 
           <div class="sim-split">
             <div class="chat-col">
               <div class="room-bar">
                 <div class="room-identity">
+                  <span class="room-kicker">CURRENT ROOM</span>
                   <strong id="simRoomName">#client-delivery</strong>
                   <span id="simPersonaRole" class="muted">VP Engineering · upward</span>
                 </div>
                 <div class="tension-wrap">
+                  <span class="room-kicker">ROOM HEAT</span>
                   <span id="simMoodLabel" class="muted">guarded</span>
                   <div class="tension-track">
                     <div id="simTensionFill" class="tension-fill" style="width: 45%"></div>

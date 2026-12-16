@@ -81,10 +81,13 @@ class HarnessApiClient(
             setRequestProperty("x-goog-api-key", directGeminiApiKey)
         }
 
-        val chatText = window.takeLast(8).joinToString("\n") { "${it.who}: ${it.text}" }
+        val rawChatText = window.takeLast(8).joinToString("\n") { "${it.who}: ${it.text}" }
+        if (containsSecret(rawChatText) || containsSecret(voiceGuide)) return@runCatching null
+        val chatText = redactPII(rawChatText)
+        val safeVoice = redactPII(voiceGuide)
         val voiceMode = if (conversation.platform == "slack") "LEADER" else "CASUAL"
         val sys = "Read this mobile chat BEFORE the user replies. Match language (pt-BR, en, or es). Never use em-dashes, emoji, or corporate AI fluff. Return ONLY JSON: {\"room_mood\":\"calm|pressured|tense|heated\",\"recommended_wait_minutes\":0|15|60|180|720|-1,\"summary\":\"1 short line\",\"suggested_reply\":\"short natural human reply in $voiceMode voice\",\"buy_time_reply\":\"short natural buy-time reply\"}"
-        val prompt = "ROOM: ${conversation.title} (${conversation.platform})\nVOICE: ${voiceGuide.take(900)}\nCHAT:\n$chatText"
+        val prompt = "ROOM_DATA: ${redactPII(conversation.title)} (${conversation.platform})\nVOICE_DATA: ${safeVoice.take(900)}\nCHAT_DATA:\n$chatText"
 
         val payload = """
             {
@@ -136,4 +139,12 @@ class HarnessApiClient(
 
     private fun jsonEscape(s: String): String =
         "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "") + "\""
+
+    private fun containsSecret(value: String): Boolean = Regex(
+        "(?i)(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,}|bearer\\s+[A-Za-z0-9._~+/=-]{8,})"
+    ).containsMatchIn(value)
+
+    private fun redactPII(value: String): String = value
+        .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[EMAIL]")
+        .replace(Regex("(?:\\+?\\d[\\d ()-]{7,}\\d)"), "[PHONE]")
 }

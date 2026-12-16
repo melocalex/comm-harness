@@ -1,5 +1,7 @@
 # Comm Harness
 
+**[Start with the CGuard guide](docs/CGUARD.md)** for current platform coverage, known limits and the intended experience. Older feature descriptions below include planned behavior.
+
 A quiet, user-first pre-send communication gate, **Second Brain (portable RAG + memories + decision journal)**, and subtle writing helper for **Slack** (macOS desktop + web), **Telegram Web**, and **WhatsApp Web** — designed with an open plain-text vault so it syncs across all your machines and **Android**.
 
 ## What it does

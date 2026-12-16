@@ -13,8 +13,12 @@ import crypto from "node:crypto";
 export function createSyncServer({
   dataDir = process.env.SYNC_DATA_DIR || path.join(os.homedir(), ".comm-harness-sync-data"),
   maxBodyBytes = 5 * 1024 * 1024,
+  maxRequestsPerMinute = 120,
 } = {}) {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(dataDir, 0o700); } catch {}
+  const requestWindows = new Map();
+  const allowedOrigin = process.env.SYNC_ALLOWED_ORIGIN || "";
 
   function sanitizeVaultId(raw) {
     const clean = String(raw || "").trim();
@@ -57,25 +61,47 @@ export function createSyncServer({
     });
   }
 
+  function rateLimited(req) {
+    const key = req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const window = requestWindows.get(key) || { start: now, count: 0 };
+    if (now - window.start >= 60_000) { window.start = now; window.count = 0; }
+    window.count += 1;
+    requestWindows.set(key, window);
+    return window.count > maxRequestsPerMinute;
+  }
+
+  function corsHeaders(origin) {
+    const permitted = allowedOrigin && origin === allowedOrigin ? origin : null;
+    return {
+      "Access-Control-Allow-Origin": permitted || "null",
+      "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      ...(permitted ? { Vary: "Origin" } : {}),
+    };
+  }
+
   function sendJson(res, status, payload) {
     const body = JSON.stringify(payload);
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Length": Buffer.byteLength(body),
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      ...corsHeaders(res._commOrigin || ""),
     });
     res.end(body);
   }
 
   return http.createServer(async (req, res) => {
     try {
+      res._commOrigin = req.headers.origin || "";
+      req.setTimeout(15_000, () => req.destroy());
+      if (rateLimited(req)) {
+        sendJson(res, 429, { error: "rate limit exceeded" });
+        return;
+      }
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, Authorization",
+          ...corsHeaders(req.headers.origin || ""),
         });
         res.end();
         return;
@@ -151,6 +177,13 @@ export function createSyncServer({
           ciphertextB64: env.ciphertextB64,
           tagB64: env.tagB64,
         };
+        if (fs.existsSync(blobFile)) {
+          const previous = JSON.parse(fs.readFileSync(blobFile, "utf8"));
+          if (Number.isFinite(Number(env.version)) && Number(env.version) < Number(previous.version)) {
+            sendJson(res, 409, { error: "stale vault version", currentVersion: previous.version });
+            return;
+          }
+        }
         const tmp = `${blobFile}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(stored), { mode: 0o600 });
         fs.renameSync(tmp, blobFile);

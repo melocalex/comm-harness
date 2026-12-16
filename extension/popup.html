@@ -2,76 +2,120 @@
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Draft Helper</title>
+    <title>CGuard</title>
     <style>
       body {
-        width: 280px;
+        width: 300px;
         margin: 0;
-        padding: 12px;
+        padding: 13px;
         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-        background: #1c1c1e;
-        color: #f2f2f7;
+        background: #141518;
+        color: #ececef;
         font-size: 12px;
+        line-height: 1.4;
       }
       .row {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 10px;
+        gap: 8px;
+        margin-bottom: 8px;
       }
       .title {
         font-weight: 600;
-        font-size: 13px;
+        font-size: 13.5px;
       }
-      .status {
-        font-size: 11px;
-        color: #aeaeb2;
+      .pill {
+        font-size: 10.5px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: #1f2128;
+        border: 1px solid #323540;
+        color: #c5c8d4;
+      }
+      .pill.ok {
+        background: #13251b;
+        border-color: #244a35;
+        color: #8ce0ad;
+      }
+      .pill.warn {
+        background: #2b2113;
+        border-color: #543f1e;
+        color: #f5c469;
       }
       .card {
-        background: rgba(255, 255, 255, 0.06);
-        border-radius: 8px;
-        padding: 8px 10px;
+        background: #1a1b20;
+        border: 1px solid #2b2d36;
+        border-radius: 9px;
+        padding: 9px 10px;
         margin-bottom: 10px;
       }
-      input, button {
-        font-family: inherit;
-        font-size: 11.5px;
-      }
-      input[type="text"] {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 6px 8px;
-        border-radius: 6px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(0, 0, 0, 0.25);
-        color: #f2f2f7;
+      .card-title {
+        font-size: 11px;
+        font-weight: 600;
+        color: #9b9ca6;
         margin-bottom: 6px;
       }
+      .kv {
+        display: flex;
+        justify-content: space-between;
+        font-size: 11.5px;
+        margin-bottom: 4px;
+      }
+      .kv:last-child {
+        margin-bottom: 0;
+      }
+      .muted {
+        color: #9b9ca6;
+      }
       button {
-        padding: 5px 10px;
+        font-family: inherit;
+        font-size: 11px;
+        padding: 3px 8px;
         border-radius: 6px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(255, 255, 255, 0.1);
-        color: #f2f2f7;
+        border: 1px solid #343640;
+        background: #24262e;
+        color: #ececef;
         cursor: pointer;
+      }
+      .rem-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 0;
+        border-top: 1px solid #26272e;
+        font-size: 11px;
+      }
+      .rem-item:first-child {
+        border-top: none;
+        padding-top: 0;
       }
       .hint {
         font-size: 10.5px;
-        color: #8e8e93;
+        color: #8c8e98;
         line-height: 1.4;
       }
     </style>
   </head>
   <body>
     <div class="row">
-      <span class="title">Draft Helper</span>
-      <span id="bridgeStatus" class="status">checking…</span>
+      <span class="title">CGuard</span>
+      <span id="protectionBadge" class="pill">checking…</span>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Active Tab</div>
+      <div class="kv"><span class="muted">Site</span><span id="tabSite">—</span></div>
+      <div class="kv"><span class="muted">Editor</span><span id="tabEditor">—</span></div>
+      <div class="kv"><span class="muted">Local rules</span><span id="localRulesStatus">Active (offline-ready)</span></div>
+      <div class="kv"><span class="muted">Optional Mac bridge</span><span id="bridgeStatus">checking…</span></div>
     </div>
 
     <div class="card">
       <div class="row" style="margin-bottom: 6px">
         <label for="stealthToggle">Office / Stealth Mode</label>
-        <input id="stealthToggle" type="checkbox" checked />
+        <input id="stealthToggle" type="checkbox" />
       </div>
       <div class="row" style="margin-bottom: 0">
         <label for="panicToggle">Pause / Passthrough All</label>
@@ -79,17 +123,13 @@
       </div>
     </div>
 
-    <div class="card">
-      <div style="font-weight: 600; margin-bottom: 6px">Quick Second Brain Note</div>
-      <input id="memTitle" type="text" placeholder="Title (e.g. 'Wait 24h on scope commits')" />
-      <input id="memBody" type="text" placeholder="Detail / rule…" />
-      <button id="saveMemBtn" type="button">Save to Portable Vault</button>
-      <div id="memStatus" class="status" style="margin-top: 6px"></div>
+    <div class="card" id="remindersCard" hidden>
+      <div class="card-title">Wait Reminders</div>
+      <div id="remindersList"></div>
     </div>
 
     <div class="hint">
-      Shortcuts in Telegram / Slack / WhatsApp Web:<br />
-      <b>Alt+Shift+H</b> toggle Office Mode · <b>Alt+1..6</b> tag room · <b>Alt+7</b> incident
+      Works offline with zero Mac dependency. After loading or reloading the extension, refresh any already-open Slack, WhatsApp, Telegram, or Gmail tabs.
     </div>
 
     <script src="popup.js"></script>

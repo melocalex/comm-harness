@@ -268,9 +268,11 @@ public actor HarnessEngine {
         } else if severity == .c2 {
             verdict = .red
             action = .interceptPanel
+            cooldown = 5
         } else if tier0Out.burstShouldHold {
             verdict = .yellow
             action = .holdBurstNewline
+            cooldown = 5
         } else if decisionPressure && config.decisionHelperEnabled {
             verdict = .yellow
             action = .offerWaitDecision
