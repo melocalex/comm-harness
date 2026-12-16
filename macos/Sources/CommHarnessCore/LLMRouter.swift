@@ -354,6 +354,81 @@ public struct LLMRouter: Sendable {
         )
     }
 
+    public struct SimulatedReplyResult: Codable, Sendable {
+        public var reply: String
+        public var roomTension: Int
+        public var mood: String
+        public var reactionNote: String
+        public var providerId: String
+    }
+
+    /// Generates a dynamic, realistic in-character reply from the simulated counterparty
+    /// so simulations evolve turn-by-turn based on how well the user handles the room.
+    public func simulateCounterpartyReply(
+        personaName: String,
+        personaRole: String,
+        personaInstructions: String,
+        language: String,
+        history: [WindowMessage],
+        userAction: String, // "sent" | "waited" | "silent"
+        config: AppConfig
+    ) async -> SimulatedReplyResult {
+        let fallback = SimulatedReplyResult(
+            reply: language == "pt" ? "Beleza, me avisa assim que conseguir olhar." : (language == "es" ? "Vale, avísame en cuanto lo revises." : "Got it, let me know once you've checked."),
+            roomTension: 35,
+            mood: "guarded",
+            reactionNote: "Offline fallback reply (connect an LLM key for full dynamic roleplay).",
+            providerId: "local.fallback"
+        )
+
+        guard let target = resolveEndpoint(privacyBand: .cloudOk, config: config) else {
+            return fallback
+        }
+
+        let transcript = history.suffix(10).map { msg in
+            "\(msg.who == "me" ? "USER" : personaName): \(msg.text)"
+        }.joined(separator: "\n")
+
+        let sysPrompt = """
+        You are roleplaying a realistic human counterparty in a live chat communication simulator.
+        Stay strictly in character as \(personaName) (\(personaRole)).
+        Write like a real person in Slack/Telegram/WhatsApp — short, natural, never robotic or theatrical.
+        Match language strictly: \(language) (pt = Brazilian Portuguese, es = Spanish, en = English).
+        REACT HONESTLY to the user's latest move:
+        - If the user escalated, sounded defensive, blamed, or snapped: tension rises (65-95) and you push back or get cold.
+        - If the user stayed calm, acknowledged your view, gave a clear point/owner/date, or bought time cleanly: tension drops (15-40) and you become cooperative.
+        - If the user chose "waited" or "silent": react realistically (either give space or send a brief natural follow-up).
+        Return ONLY valid JSON:
+        {"reply": "1-3 short natural sentences in character", "room_tension": 0-100, "mood": "calm"|"guarded"|"tense"|"escalating"|"resolved", "reaction_note": "1 direct analytical sentence explaining how the user's last move landed"}
+        """
+
+        let userPrompt = """
+        PERSONA_CONTEXT: \(personaInstructions)
+        USER_LAST_ACTION: \(userAction)
+        TRANSCRIPT:
+        \(transcript)
+        """
+
+        guard let raw = try? await callChat(target: target, systemPrompt: sysPrompt, userPrompt: userPrompt, jsonMode: true, maxTokens: 280),
+              let json = extractJSONObject(from: raw),
+              let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return fallback
+        }
+
+        let reply = (parsed["reply"] as? String) ?? fallback.reply
+        let tension = min(100, max(0, (parsed["room_tension"] as? Int) ?? 45))
+        let mood = (parsed["mood"] as? String) ?? "guarded"
+        let note = (parsed["reaction_note"] as? String) ?? ""
+        return SimulatedReplyResult(
+            reply: reply,
+            roomTension: tension,
+            mood: mood,
+            reactionNote: note,
+            providerId: target.providerId
+        )
+    }
+
     // MARK: - Provider Resolution & HTTP Calls
 
     private struct ResolvedEndpoint {

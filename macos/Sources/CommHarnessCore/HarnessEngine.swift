@@ -384,6 +384,25 @@ public actor HarnessEngine {
         return feedback
     }
 
+    public func simulateCounterpartyReply(
+        personaName: String,
+        personaRole: String,
+        personaInstructions: String,
+        language: String,
+        history: [WindowMessage],
+        userAction: String = "sent"
+    ) async -> LLMRouter.SimulatedReplyResult {
+        await llm.simulateCounterpartyReply(
+            personaName: personaName,
+            personaRole: personaRole,
+            personaInstructions: personaInstructions,
+            language: language,
+            history: history,
+            userAction: userAction,
+            config: config
+        )
+    }
+
     public func recordMessageSent(conversation: ConversationRef, outcomeKind: String = "clean_send") {
         tier0.recordSent(entityKey: conversation.entityKey)
         let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)

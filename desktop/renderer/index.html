@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Draft Helper</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-root">
+      <aside class="sidebar">
+        <div class="sidebar-drag">
+          <span id="appTitle">Draft Helper</span>
+        </div>
+
+        <nav class="nav">
+          <button class="nav-item active" data-tab="simulator" type="button">Room Simulator</button>
+          <button class="nav-item" data-tab="people" type="button">People &amp; Teams</button>
+          <button class="nav-item" data-tab="brain" type="button">Second Brain</button>
+          <button class="nav-item" data-tab="coach" type="button">Coach Drills</button>
+          <button class="nav-item" data-tab="settings" type="button">Settings</button>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <label class="toggle-row">
+            <span>Office Mode</span>
+            <input id="globalStealthToggle" type="checkbox" checked />
+          </label>
+          <div class="conn-line" id="connStatus">Connecting…</div>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <!-- TAB 1: DYNAMIC LIVE ROOM SIMULATOR -->
+        <section class="tab-panel active" id="tab-simulator">
+          <header class="topbar">
+            <select id="simScenario" class="select"></select>
+            <select id="simLang" class="select select-sm">
+              <option value="en">EN</option>
+              <option value="pt">PT-BR</option>
+              <option value="es">ES</option>
+            </select>
+            <select id="simLayout" class="select select-sm">
+              <option value="slack">Slack</option>
+              <option value="telegram">Telegram</option>
+            </select>
+            <button id="btnResetSim" class="btn" type="button">Reset</button>
+            <div class="spacer"></div>
+            <button id="btnOpenMock" class="btn" type="button">Mock Chat</button>
+            <button id="btnReadScreen" class="btn btn-primary" type="button">Read Screen (OCR)</button>
+          </header>
+
+          <div class="sim-split">
+            <div class="chat-col">
+              <div class="room-bar">
+                <div class="room-identity">
+                  <strong id="simRoomName">#client-delivery</strong>
+                  <span id="simPersonaRole" class="muted">VP Engineering · upward</span>
+                </div>
+                <div class="tension-wrap">
+                  <span id="simMoodLabel" class="muted">guarded</span>
+                  <div class="tension-track">
+                    <div id="simTensionFill" class="tension-fill" style="width: 45%"></div>
+                  </div>
+                  <span id="simTensionNum" class="mono">45</span>
+                </div>
+              </div>
+
+              <div id="simReactionBanner" class="reaction-bar hidden"></div>
+
+              <div id="simThread" class="chat-thread"></div>
+
+              <!-- Pre-send inline intercept bar (hidden when green) -->
+              <div id="interceptBar" class="intercept-bar hidden">
+                <div class="intercept-top">
+                  <span id="interceptHeadline" class="intercept-title">polish tone</span>
+                  <span id="interceptBadge" class="tag">w-ext</span>
+                  <button id="btnCloseIntercept" class="btn-ghost" type="button">✕</button>
+                </div>
+                <div id="interceptSubline" class="muted text-sm"></div>
+                <div id="interceptRewriteBox" class="rewrite-preview hidden"></div>
+                <div class="intercept-actions">
+                  <button id="btnApplyRewrite" class="btn btn-primary hidden" type="button">Apply to Draft</button>
+                  <button id="btnGenRewrite" class="btn" type="button">Leader Rewrite</button>
+                  <button id="btnGenBuyTime" class="btn" type="button">Buy Time</button>
+                  <button id="btnSimWait" class="btn" type="button">Wait / Say Nothing</button>
+                  <button id="btnSendOriginal" class="btn-ghost" type="button">Send Original</button>
+                </div>
+              </div>
+
+              <div class="composer-box">
+                <div class="composer-meta">
+                  <span id="liveChip" class="live-chip hidden"></span>
+                  <span class="muted text-xs">Enter to send · Shift+Enter newline · 3rd rapid msg holds</span>
+                </div>
+                <div class="composer-row">
+                  <textarea id="simComposer" rows="2" placeholder="Type your reply…"></textarea>
+                  <div class="composer-btns">
+                    <button id="btnSend" class="btn btn-primary" type="button">Send</button>
+                    <button id="btnStaySilent" class="btn" type="button">Wait</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="inspector-col">
+              <div class="insp-block">
+                <div class="insp-title">Room Read</div>
+                <div class="kv-row"><span>Audience</span><span id="inspAudience" class="mono">—</span></div>
+                <div class="kv-row"><span>Voice mode</span><span id="inspVoiceMode" class="mono">LEADER</span></div>
+                <div class="kv-row"><span>Verdict</span><span id="inspVerdict" class="mono">GREEN</span></div>
+                <div class="kv-row"><span>Signals</span><span id="inspSignals" class="mono">none</span></div>
+              </div>
+
+              <div class="insp-block">
+                <div class="insp-title">Second Brain Recall</div>
+                <div id="inspMemories" class="list-stack muted text-sm">No matching notes yet.</div>
+              </div>
+
+              <div id="inspOCRBlock" class="insp-block hidden">
+                <div class="insp-title">Spatial Vision OCR</div>
+                <div id="inspOCRMeta" class="muted text-xs"></div>
+                <div id="inspOCRCanvas" class="ocr-map"></div>
+              </div>
+
+              <div class="insp-block">
+                <div class="insp-head">
+                  <span class="insp-title">Room Instructions</span>
+                  <button id="btnSaveInstr" class="btn-ghost" type="button">Save Rule</button>
+                </div>
+                <textarea id="simInstructions" class="mini-textarea" rows="3"></textarea>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- TAB 2: PEOPLE & TEAMS MAP -->
+        <section class="tab-panel" id="tab-people">
+          <header class="topbar">
+            <h1 class="page-title">People &amp; Teams</h1>
+            <div class="spacer"></div>
+            <input id="peopleFilter" class="input input-sm" type="text" placeholder="Filter people…" />
+          </header>
+
+          <div class="content-scroll">
+            <div class="panel-box">
+              <div class="form-grid">
+                <div>
+                  <label class="field-label">Person or Team</label>
+                  <input id="pName" class="input" type="text" placeholder="e.g. Sarah Chen, Design Team, Partner" />
+                </div>
+                <div>
+                  <label class="field-label">Role</label>
+                  <select id="pRole" class="select">
+                    <option value="boss">Boss / Manager (upward)</option>
+                    <option value="exec">Exec / Leadership (high stakes)</option>
+                    <option value="teammate">Direct Teammate (peer)</option>
+                    <option value="other_team">Other Team (cross-functional)</option>
+                    <option value="client">Client / External (high stakes)</option>
+                    <option value="community">Community (public)</option>
+                    <option value="partner">Partner / Love Life</option>
+                    <option value="friend">Friend / Family</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">How to talk to them</label>
+                  <input id="pNotes" class="input" type="text" placeholder="e.g. Bottom line first, hates Friday surprises" />
+                </div>
+                <div>
+                  <label class="field-label">If-then rule</label>
+                  <input id="pIfThen" class="input" type="text" placeholder="e.g. If deadline pressure -> wait 1h" />
+                </div>
+              </div>
+              <div class="row-end">
+                <button id="btnAddPerson" class="btn btn-primary" type="button">Add Person</button>
+              </div>
+            </div>
+
+            <div id="peopleList" class="table-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 3: SECOND BRAIN (OPEN LOOPS, DECISIONS, RAG, VOICE) -->
+        <section class="tab-panel" id="tab-brain">
+          <header class="topbar">
+            <h1 class="page-title">Second Brain</h1>
+            <div class="spacer"></div>
+            <input id="ragSearchInput" class="input" style="width: 300px" type="text" placeholder="Search RAG (work, personal, love, solved)…" />
+            <button id="btnRagSearch" class="btn" type="button">Search</button>
+          </header>
+
+          <div class="content-scroll">
+            <div id="ragResultsBox" class="panel-box hidden">
+              <div class="insp-head">
+                <span class="insp-title">RAG Matches</span>
+                <button id="btnClearRag" class="btn-ghost" type="button">Clear</button>
+              </div>
+              <div id="ragResultsList" class="list-stack"></div>
+            </div>
+
+            <div class="panel-box">
+              <div class="insp-head">
+                <span class="insp-title">Open Loops · Left To Do vs. Solved</span>
+                <div class="seg-group" id="loopAreaFilters">
+                  <button class="seg active" data-area="all" type="button">All</button>
+                  <button class="seg" data-area="work" type="button">Work</button>
+                  <button class="seg" data-area="personal" type="button">Personal</button>
+                  <button class="seg" data-area="love" type="button">Love</button>
+                </div>
+              </div>
+              <div class="inline-form">
+                <select id="loopArea" class="select select-sm">
+                  <option value="work">Work</option>
+                  <option value="personal">Personal</option>
+                  <option value="love">Love</option>
+                </select>
+                <input id="loopPerson" class="input input-sm" type="text" placeholder="Who" />
+                <input id="loopTitle" class="input" style="flex: 1" type="text" placeholder="What's left for me to do…" />
+                <button id="btnAddLoop" class="btn btn-primary" type="button">Add</button>
+              </div>
+              <div id="loopsList" class="table-list"></div>
+            </div>
+
+            <div class="two-col">
+              <div class="panel-box">
+                <div class="insp-title">Decisions Log (Act vs. Wait)</div>
+                <div id="decisionsList" class="list-stack"></div>
+              </div>
+
+              <div class="panel-box">
+                <div class="insp-head">
+                  <span class="insp-title">Portable Voice Profile (voice.md)</span>
+                  <button id="btnSaveVoice" class="btn btn-primary" type="button">Save Voice</button>
+                </div>
+                <textarea id="voiceEditor" class="code-textarea" rows="12"></textarea>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: COACH DRILLS (PAUSE) -->
+        <section class="tab-panel" id="tab-coach">
+          <header class="topbar">
+            <h1 class="page-title">Coach Drills (PAUSE)</h1>
+            <div class="spacer"></div>
+            <select id="drillSelect" class="select" style="width: 340px"></select>
+          </header>
+
+          <div class="content-scroll">
+            <div class="panel-box">
+              <div id="drillPrompt" class="drill-prompt"></div>
+              <div id="drillHint" class="muted text-sm" style="margin-top: 6px"></div>
+              <textarea id="drillResponse" class="mini-textarea" rows="4" style="margin-top: 12px" placeholder="Write your response — or explain why you'd wait / stay silent…"></textarea>
+              <div class="row-end" style="margin-top: 10px">
+                <button id="btnRunDrill" class="btn btn-primary" type="button">Evaluate Response</button>
+              </div>
+            </div>
+
+            <div id="drillFeedbackBox" class="panel-box hidden"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5: SETTINGS & PERMISSIONS -->
+        <section class="tab-panel" id="tab-settings">
+          <header class="topbar">
+            <h1 class="page-title">Settings</h1>
+          </header>
+
+          <div class="content-scroll">
+            <div class="panel-box">
+              <div class="insp-title">Active Runtime</div>
+              <div id="settingsState" class="list-stack text-sm" style="margin-top: 8px"></div>
+              <div class="row-actions" style="margin-top: 14px">
+                <button id="btnPermAX" class="btn" type="button">Open Accessibility Settings</button>
+                <button id="btnPermScreen" class="btn" type="button">Open Screen Recording Settings</button>
+                <button id="btnTogglePanic" class="btn" type="button">Toggle Panic / Passthrough</button>
+              </div>
+            </div>
+
+            <div class="panel-box">
+              <div class="insp-title">Weekly Review (Content-Free Telemetry)</div>
+              <div id="telemetryBox" class="list-stack text-sm" style="margin-top: 8px"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

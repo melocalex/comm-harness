@@ -100,6 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             let cfg = await engine.currentConfig()
             let b = LocalHTTPBridge(engine: engine, port: cfg.bridgePort, authToken: cfg.bridgeToken)
+            let screenRef = self.screenAdapter
+            let engineRef = self.engine
+            b.onReadScreenRequest = {
+                let profiles = await engineRef.listProfiles()
+                let res = try await screenRef.captureAndReadWindow(windowID: nil, knownProfiles: profiles)
+                return res.layout
+            }
             do {
                 try b.start()
                 self.bridge = b

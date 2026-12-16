@@ -12,6 +12,7 @@ public final class LocalHTTPBridge: @unchecked Sendable {
 
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    public var onReadScreenRequest: (@Sendable () async throws -> ParsedScreenLayout)?
 
     public init(engine: HarnessEngine, port: UInt16 = 48123, authToken: String = "") {
         self.engine = engine
@@ -322,6 +323,65 @@ public final class LocalHTTPBridge: @unchecked Sendable {
                 let summary = await engine.telemetrySummary()
                 return try jsonResponse(status: 200, payload: summary, origin: origin)
 
+            case ("GET", "/v1/profiles"):
+                let list = await engine.listProfiles()
+                return try jsonResponse(status: 200, payload: list, origin: origin)
+
+            case ("POST", "/v1/profiles"):
+                let prof = try decoder.decode(AudienceProfile.self, from: req.body)
+                try await engine.upsertAudienceProfile(prof)
+                return try jsonResponse(status: 201, payload: prof, origin: origin)
+
+            case ("GET", "/v1/voice"):
+                let md = await engine.loadVoiceMarkdown()
+                return try jsonResponse(status: 200, payload: ["markdown": md], origin: origin)
+
+            case ("POST", "/v1/voice"):
+                struct VoicePayload: Codable { let markdown: String }
+                let p = try decoder.decode(VoicePayload.self, from: req.body)
+                try await engine.saveVoiceMarkdown(p.markdown)
+                return try jsonResponse(status: 200, payload: ["ok": true], origin: origin)
+
+            case ("GET", "/v1/drills"):
+                return try jsonResponse(status: 200, payload: CoachDrill.allDrills, origin: origin)
+
+            case ("POST", "/v1/coach/drill"):
+                struct DrillPayload: Codable {
+                    let drillId: String
+                    let userResponse: String
+                }
+                let p = try decoder.decode(DrillPayload.self, from: req.body)
+                let drill = CoachDrill.allDrills.first(where: { $0.id == p.drillId }) ?? CoachDrill.allDrills[0]
+                let fb = await engine.runCoachDrill(drill: drill, userResponse: p.userResponse)
+                return try jsonResponse(status: 200, payload: fb, origin: origin)
+
+            case ("POST", "/v1/simulate/reply"):
+                struct SimPayload: Codable {
+                    let personaName: String
+                    let personaRole: String
+                    let personaInstructions: String
+                    let language: String
+                    let history: [WindowMessage]
+                    let userAction: String?
+                }
+                let p = try decoder.decode(SimPayload.self, from: req.body)
+                let res = await engine.simulateCounterpartyReply(
+                    personaName: p.personaName,
+                    personaRole: p.personaRole,
+                    personaInstructions: p.personaInstructions,
+                    language: p.language,
+                    history: p.history,
+                    userAction: p.userAction ?? "sent"
+                )
+                return try jsonResponse(status: 200, payload: res, origin: origin)
+
+            case ("POST", "/v1/screen/read"):
+                guard let handler = onReadScreenRequest else {
+                    return jsonError(status: 501, message: "Screen reader unavailable in headless mode", origin: origin)
+                }
+                let layout = try await handler()
+                return try jsonResponse(status: 200, payload: layout, origin: origin)
+
             default:
                 return jsonError(status: 404, message: "not found", origin: origin)
             }
@@ -331,7 +391,9 @@ public final class LocalHTTPBridge: @unchecked Sendable {
     }
 
     private func isAllowedOrigin(_ origin: String) -> Bool {
-        origin.hasPrefix("chrome-extension://")
+        origin == "null"
+            || origin.hasPrefix("file://")
+            || origin.hasPrefix("chrome-extension://")
             || origin.hasPrefix("http://127.0.0.1")
             || origin.hasPrefix("http://localhost")
             || origin == "https://web.telegram.org"
