@@ -878,7 +878,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public init(
         provider: LLMProviderKind = .openRouter,
         apiKey: String = "",
-        model: String = "google/gemini-2.5-flash-lite",
+        model: String = "google/gemini-3.5-flash-lite",
         baseURL: String = "https://openrouter.ai/api/v1",
         localFallbackURL: String = "http://127.0.0.1:11434",
         localFallbackModel: String = "llama3.2",

@@ -619,7 +619,7 @@ public struct MainWorkspaceView: View {
                     Text("OpenAI-compatible").tag(LLMProviderKind.openAICompatible)
                     Text("Local Ollama ($0 offline)").tag(LLMProviderKind.ollama)
                 }
-                TextField("Model (e.g. google/gemini-2.5-flash-lite)", text: $vm.config.model)
+                TextField("Model (e.g. gemini-3.5-flash-lite)", text: $vm.config.model)
                 TextField("Base URL", text: $vm.config.baseURL)
                 SecureField("API Key (stored locally 0600, never in git)", text: $vm.config.apiKey)
             }

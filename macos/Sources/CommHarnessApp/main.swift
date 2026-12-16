@@ -33,11 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startHTTPBridge()
         startSlackPolling()
 
-        // If no API key is set yet, open Settings/Workspace once so the user can configure in 30s
+        // Open workspace on first launch unless started with --background
+        let startHidden = CommandLine.arguments.contains("--background")
         Task {
-            let cfg = await engine.currentConfig()
             await updateMenuBarTitle()
-            if cfg.apiKey.isEmpty && cfg.provider != .ollama {
+            if !startHidden {
                 openWorkspaceWindow()
             }
         }

@@ -51,11 +51,11 @@ public final class ConfigStore: @unchecked Sendable {
                 config.provider = .openRouter
                 config.apiKey = key
                 config.baseURL = "https://openrouter.ai/api/v1"
-                if config.model.isEmpty { config.model = "google/gemini-2.5-flash-lite" }
+                if config.model.isEmpty { config.model = "google/gemini-3.5-flash-lite" }
             } else if let key = env["GEMINI_API_KEY"], !key.isEmpty {
                 config.provider = .gemini
                 config.apiKey = key
-                config.model = env["COMM_HARNESS_MODEL"] ?? "gemini-2.5-flash-lite"
+                config.model = env["COMM_HARNESS_MODEL"] ?? "gemini-3.5-flash-lite"
             } else if let key = env["OPENAI_API_KEY"], !key.isEmpty {
                 config.provider = .openAICompatible
                 config.apiKey = key
