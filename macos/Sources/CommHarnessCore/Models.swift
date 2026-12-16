@@ -847,16 +847,79 @@ public struct TelemetrySummary: Codable, Sendable {
     }
 }
 
+public struct ProactiveRoomBrief: Codable, Sendable, Equatable {
+    public var roomTitle: String
+    public var audience: AudienceProfile
+    public var voiceMode: String // "LEADER" | "CASUAL"
+    public var roomMood: String  // "calm" | "pressured" | "tense" | "heated"
+    public var recommendedWaitMinutes: Int // 0 = reply now, >0 = wait N min, -1 = skip/silence
+    public var waitLabel: String
+    public var stealthWaitLabel: String
+    public var summary: String
+    public var suggestedReply: String
+    public var buyTimeReply: String
+    public var signalCodes: [ReasonCode]
+    public var recalledMemories: [RetrievedMemory]
+    public var providerId: String
+
+    public init(
+        roomTitle: String,
+        audience: AudienceProfile,
+        voiceMode: String,
+        roomMood: String,
+        recommendedWaitMinutes: Int,
+        waitLabel: String,
+        stealthWaitLabel: String,
+        summary: String,
+        suggestedReply: String,
+        buyTimeReply: String,
+        signalCodes: [ReasonCode] = [],
+        recalledMemories: [RetrievedMemory] = [],
+        providerId: String
+    ) {
+        self.roomTitle = roomTitle
+        self.audience = audience
+        self.voiceMode = voiceMode
+        self.roomMood = roomMood
+        self.recommendedWaitMinutes = recommendedWaitMinutes
+        self.waitLabel = waitLabel
+        self.stealthWaitLabel = stealthWaitLabel
+        self.summary = summary
+        self.suggestedReply = suggestedReply
+        self.buyTimeReply = buyTimeReply
+        self.signalCodes = signalCodes
+        self.recalledMemories = recalledMemories
+        self.providerId = providerId
+    }
+}
+
 public struct LiveActiveStatus: Codable, Sendable {
     public var active: Bool
     public var appName: String
     public var roomTitle: String
+    public var draftText: String
+    public var accessibilityGranted: Bool
+    public var screenRecordingGranted: Bool
+    public var keyGateRunning: Bool
     public var decision: EvaluationDecision?
 
-    public init(active: Bool, appName: String, roomTitle: String, decision: EvaluationDecision?) {
+    public init(
+        active: Bool,
+        appName: String,
+        roomTitle: String,
+        draftText: String = "",
+        accessibilityGranted: Bool = false,
+        screenRecordingGranted: Bool = false,
+        keyGateRunning: Bool = false,
+        decision: EvaluationDecision?
+    ) {
         self.active = active
         self.appName = appName
         self.roomTitle = roomTitle
+        self.draftText = draftText
+        self.accessibilityGranted = accessibilityGranted
+        self.screenRecordingGranted = screenRecordingGranted
+        self.keyGateRunning = keyGateRunning
         self.decision = decision
     }
 }

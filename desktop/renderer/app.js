@@ -236,6 +236,10 @@ window.harness.onScreenRead((layout) => {
   applyScreenLayoutToSim(layout);
 });
 
+window.harness.onBrief((brief) => {
+  renderProactiveBrief(brief);
+});
+
 // MARK: - Dynamic Room Simulator
 
 function initSimulator() {
@@ -285,7 +289,53 @@ async function loadScenario(sc) {
   renderTension();
   renderThread();
   updateInspector(null);
+  fetchProactiveBrief();
 }
+
+async function fetchProactiveBrief() {
+  $("briefWaitBadge").textContent = "…";
+  $("briefSummary").textContent = "Reading room before you type…";
+  $("briefSuggested").classList.add("hidden");
+  $("btnUseBriefReply").classList.add("hidden");
+  $("btnUseBriefBuyTime").classList.add("hidden");
+
+  const res = await window.harness.call("/v1/room/brief", "POST", {
+    conversation: currentConvRef(),
+    window: appState.messages.filter((m) => m.who !== "system"),
+    localTimeISO: "2026-12-15T15:00:00Z",
+  });
+  if (res.ok && res.data) {
+    renderProactiveBrief(res.data);
+  }
+}
+
+function renderProactiveBrief(brief) {
+  appState.lastBrief = brief;
+  $("briefWaitBadge").textContent = appState.stealthMode ? brief.stealthWaitLabel : brief.waitLabel;
+  $("briefSummary").textContent = brief.summary || "";
+  if (brief.suggestedReply) {
+    $("briefSuggested").textContent = brief.suggestedReply;
+    $("briefSuggested").classList.remove("hidden");
+    $("btnUseBriefReply").classList.remove("hidden");
+  }
+  if (brief.buyTimeReply) {
+    $("btnUseBriefBuyTime").classList.remove("hidden");
+  }
+}
+
+$("btnUseBriefReply").addEventListener("click", () => {
+  if (!appState.lastBrief?.suggestedReply) return;
+  $("simComposer").value = appState.lastBrief.suggestedReply;
+  $("simComposer").focus();
+  evaluateLiveDraft(false);
+});
+
+$("btnUseBriefBuyTime").addEventListener("click", () => {
+  if (!appState.lastBrief?.buyTimeReply) return;
+  $("simComposer").value = appState.lastBrief.buyTimeReply;
+  $("simComposer").focus();
+  evaluateLiveDraft(false);
+});
 
 function currentConvRef() {
   const sc = appState.scenario;
@@ -565,6 +615,7 @@ async function callCounterparty(userAction) {
     renderThread();
     banner.textContent = d.reactionNote ? `Impact: ${d.reactionNote}` : "";
     if (!d.reactionNote) banner.classList.add("hidden");
+    fetchProactiveBrief();
   } else {
     banner.classList.add("hidden");
   }

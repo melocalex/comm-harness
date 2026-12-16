@@ -6,6 +6,8 @@
   let stealthMode = true;
   let panicMode = false;
   let lastDecision = null;
+  let lastBrief = null;
+  let lastBriefedRoomKey = "";
   let lastEvalDraft = "";
   let evalTimer = null;
   let lastBurstReturnTs = 0;
@@ -186,6 +188,20 @@
         if (lastDecision.severity !== "C3") {
           requestRewrite(lastDecision.decisionSupport?.detected ? "buy_time" : "minimal_edit");
         }
+      } else if (lastBrief) {
+        const syntheticDecision = {
+          severity: "C1",
+          presentation: {
+            stealthMode,
+            dotStyle: lastBrief.recommendedWaitMinutes !== 0 ? "amber" : "neutral",
+            headline: stealthMode ? lastBrief.stealthWaitLabel : `${lastBrief.waitLabel} — ${lastBrief.summary}`,
+            subline: stealthMode ? "Suggested phrasing ready" : `Voice: ${lastBrief.voiceMode} · Mood: ${lastBrief.roomMood}`,
+            audienceBadge: stealthMode ? "·" : lastBrief.roomTitle,
+          },
+          recalledMemories: lastBrief.recalledMemories || [],
+          decisionSupport: { waitReplyOption: lastBrief.buyTimeReply },
+        };
+        showPanel(syntheticDecision, { rewritten: lastBrief.suggestedReply }, false);
       }
     });
     document.body.appendChild(chipEl);
@@ -382,6 +398,44 @@
     sentTimestampsByConv.set(key, arr);
     bridgeFetch("/v1/sent", "POST", { conversation: conv, outcomeKind: "clean_send" });
   }
+
+  // Proactive Pre-Draft Room Briefing: reads the room BEFORE the user even types
+  async function runProactiveRoomBrief() {
+    if (panicMode) return;
+    const conv = getConversationRef();
+    const windowMessages = readRecentWindow();
+    if (!windowMessages.length) return;
+    const lastText = windowMessages[windowMessages.length - 1]?.text || "";
+    const roomKey = `${conv.conversationId}::${lastText.slice(0, 60)}`;
+    if (roomKey === lastBriefedRoomKey) return;
+    lastBriefedRoomKey = roomKey;
+
+    const resp = await bridgeFetch("/v1/room/brief", "POST", {
+      conversation: conv,
+      window: windowMessages,
+    });
+    if (!resp.ok || !resp.data) return;
+    lastBrief = resp.data;
+
+    // Only surface proactive chip if the room has no active draft yet
+    const draft = readDraft(getComposerElement());
+    if (!draft) {
+      const chip = ensureChip();
+      const label = stealthMode ? resp.data.stealthWaitLabel : `${resp.data.waitLabel} · ${resp.data.roomMood}`;
+      chip.className = `ch-chip ch-dot-${resp.data.recommendedWaitMinutes !== 0 ? (stealthMode ? "neutral" : "amber") : "neutral"} ${stealthMode ? "ch-stealth" : "ch-normal"}`;
+      chip.innerHTML = `<span class="ch-dot"></span><span class="ch-text">${escapeHtml(label)}</span>`;
+      chip.style.display = "inline-flex";
+    }
+  }
+
+  // Watch room switches & incoming messages proactively every 2.5s (lightweight, deduplicated)
+  setInterval(() => {
+    const composer = getComposerElement();
+    if (!composer) return;
+    if (!readDraft(composer)) {
+      runProactiveRoomBrief();
+    }
+  }, 2500);
 
   // MARK: - Listeners (Typing & Capture-Phase Enter Interception)
 

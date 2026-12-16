@@ -14,6 +14,8 @@ public final class LocalHTTPBridge: @unchecked Sendable {
     private let decoder: JSONDecoder
     public var onReadScreenRequest: (@Sendable () async throws -> ParsedScreenLayout)?
     public var onLiveStatusRequest: (@Sendable () async -> LiveActiveStatus?)?
+    public var onLiveApplyTextRequest: (@Sendable (String) async -> Bool)?
+    public var onLiveRewriteRequest: (@Sendable (String) async -> RewriteResult?)?
 
     public init(engine: HarnessEngine, port: UInt16 = 48123, authToken: String = "") {
         self.engine = engine
@@ -376,6 +378,20 @@ public final class LocalHTTPBridge: @unchecked Sendable {
                 )
                 return try jsonResponse(status: 200, payload: res, origin: origin)
 
+            case ("POST", "/v1/room/brief"):
+                struct BriefPayload: Codable {
+                    let conversation: ConversationRef
+                    let window: [WindowMessage]
+                    let localTimeISO: String?
+                }
+                let p = try decoder.decode(BriefPayload.self, from: req.body)
+                let brief = await engine.briefRoomBeforeDraft(
+                    conversation: p.conversation,
+                    window: p.window,
+                    localTimeISO: p.localTimeISO
+                )
+                return try jsonResponse(status: 200, payload: brief, origin: origin)
+
             case ("POST", "/v1/screen/read"):
                 guard let handler = onReadScreenRequest else {
                     return jsonError(status: 501, message: "Screen reader unavailable in headless mode", origin: origin)
@@ -388,6 +404,23 @@ public final class LocalHTTPBridge: @unchecked Sendable {
                     return try jsonResponse(status: 200, payload: status, origin: origin)
                 }
                 return try jsonResponse(status: 200, payload: LiveActiveStatus(active: false, appName: "", roomTitle: "", decision: nil), origin: origin)
+
+            case ("POST", "/v1/live/rewrite"):
+                struct LiveRewritePayload: Codable { let mode: String? }
+                let p = try decoder.decode(LiveRewritePayload.self, from: req.body)
+                guard let handler = onLiveRewriteRequest, let rw = await handler(p.mode ?? "minimal_edit") else {
+                    return jsonError(status: 404, message: "No active chat draft in Slack/Discord", origin: origin)
+                }
+                return try jsonResponse(status: 200, payload: rw, origin: origin)
+
+            case ("POST", "/v1/live/apply"):
+                struct LiveApplyPayload: Codable { let text: String }
+                let p = try decoder.decode(LiveApplyPayload.self, from: req.body)
+                guard let handler = onLiveApplyTextRequest else {
+                    return jsonError(status: 501, message: "Live apply unavailable", origin: origin)
+                }
+                let applied = await handler(p.text)
+                return try jsonResponse(status: 200, payload: ["ok": applied], origin: origin)
 
             default:
                 return jsonError(status: 404, message: "not found", origin: origin)

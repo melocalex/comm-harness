@@ -255,4 +255,27 @@ final class CommHarnessCoreTests: XCTestCase {
         XCTAssertEqual(solvedHits.first?.id, personalSolved.id)
         XCTAssertEqual(solvedHits.first?.sourceType, "solved")
     }
+
+    func testProactiveRoomBriefRecommendsWaitBeforeTyping() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ConfigStore(configDirectory: dir.appendingPathComponent("cfg"))
+        var cfg = AppConfig(provider: .ollama, apiKey: "", localFallbackURL: "", vaultPath: dir.appendingPathComponent("vault").path)
+        try store.saveConfig(cfg)
+        let engine = HarnessEngine(configStore: store)
+
+        let conv = ConversationRef(platform: .slack, workspace: "acme", conversationId: "client-1", title: "#client-delivery", kind: .channel)
+        _ = try await engine.labelConversation(conversation: conv, digit: 2) // work_client
+
+        let brief = await engine.briefRoomBeforeDraft(
+            conversation: conv,
+            window: [WindowMessage(who: "them", sender: "Carlos", text: "Preciso saber agora: fechamos agora pelo mesmo valor?")],
+            localTimeISO: "2026-12-15T15:00:00Z"
+        )
+        XCTAssertEqual(brief.voiceMode, "LEADER")
+        XCTAssertGreaterThan(brief.recommendedWaitMinutes, 0)
+        XCTAssertTrue(brief.signalCodes.contains(.decisionPressure))
+        XCTAssertTrue(brief.suggestedReply.lowercased().contains("calma"))
+    }
 }

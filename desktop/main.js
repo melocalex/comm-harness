@@ -221,8 +221,28 @@ async function toggleStealthGlobal() {
 async function triggerGlobalScreenRead() {
   const res = await callBridge("/v1/screen/read", "POST");
   if (res.ok && res.data) {
-    hudWindow?.webContents.send("hud:screenRead", res.data);
-    mainWindow?.webContents.send("app:screenRead", res.data);
+    const layout = res.data;
+    hudWindow?.webContents.send("hud:screenRead", layout);
+    mainWindow?.webContents.send("app:screenRead", layout);
+
+    // Immediately run Proactive Room Briefing (how long to wait + ready-to-use natural answer)
+    const conv = {
+      platform: layout.platform || "other",
+      workspace: "screen",
+      conversationId: (layout.detectedRoomTitle || "screen").toLowerCase(),
+      title: layout.detectedRoomTitle || "Active Chat",
+      kind: (layout.detectedRoomTitle || "").startsWith("#") ? "channel" : "dm",
+      keyStrength: "ocr",
+      participantNames: (layout.matchedPeople || []).map((p) => p.displayName),
+    };
+    const briefRes = await callBridge("/v1/room/brief", "POST", {
+      conversation: conv,
+      window: layout.messages || [],
+    });
+    if (briefRes.ok && briefRes.data) {
+      hudWindow?.webContents.send("hud:brief", briefRes.data);
+      mainWindow?.webContents.send("app:brief", briefRes.data);
+    }
     if (hudEnabled && hudWindow && !hudWindow.isDestroyed()) {
       hudWindow.showInactive();
     }
@@ -263,6 +283,25 @@ ipcMain.handle("hud:getVisible", () => ({ hudEnabled }));
 
 ipcMain.handle("hud:pushDecision", (_event, decision) => {
   hudWindow?.webContents.send("hud:decision", decision);
+  return { ok: true };
+});
+
+ipcMain.handle("hud:resize", (_event, { width, height }) => {
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    const display = screen.getPrimaryDisplay();
+    const area = display.workAreaSize;
+    hudWindow.setBounds({
+      x: area.width - width - 18,
+      y: area.height - height - 18,
+      width,
+      height,
+    });
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("hud:triggerReadRoom", async () => {
+  await triggerGlobalScreenRead();
   return { ok: true };
 });
 

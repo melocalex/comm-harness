@@ -15,13 +15,13 @@
         overflow: hidden;
       }
       .hud {
-        background: rgba(20, 20, 22, 0.92);
+        background: rgba(18, 18, 20, 0.94);
         border: 1px solid #2e2e34;
         border-radius: 8px;
-        padding: 8px 11px;
+        padding: 9px 11px;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 7px;
         -webkit-app-region: drag;
       }
       .top {
@@ -48,17 +48,32 @@
         overflow: hidden;
         text-overflow: ellipsis;
       }
+      .wait-badge {
+        font-size: 10.5px;
+        font-weight: 600;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        padding: 2px 6px;
+        border-radius: 4px;
+        border: 1px solid #3a3a42;
+        background: #222226;
+        color: #f0f0f2;
+      }
+      .wait-badge.warn { border-color: #6b5214; background: #261f0e; color: #f3c969; }
+      .wait-badge.ok { border-color: #15594a; background: #0e241f; color: #5eead4; }
+      .wait-badge.red { border-color: #6e272b; background: #261214; color: #f28b8e; }
       .btn {
         -webkit-app-region: no-drag;
         background: #242428;
         color: #d4d4d8;
         border: 1px solid #34343a;
         border-radius: 5px;
-        padding: 2px 7px;
+        padding: 3px 8px;
         font-size: 10.5px;
+        font-weight: 500;
         cursor: pointer;
       }
       .btn:hover { background: #303036; color: #fff; }
+      .btn.primary { background: #f0f0f2; color: #111; border-color: #f0f0f2; }
       .tags {
         display: flex;
         flex-wrap: wrap;
@@ -76,19 +91,54 @@
       .tag.warn { border-color: #6b5214; color: #f3c969; }
       .tag.red { border-color: #6e272b; color: #f28b8e; }
       .tag.stealth { border-color: #34343a; color: #a1a1aa; }
+      .summary {
+        font-size: 11px;
+        color: #b0b0b8;
+        line-height: 1.35;
+      }
+      .reply-box {
+        -webkit-app-region: no-drag;
+        user-select: text;
+        font-size: 11.5px;
+        line-height: 1.38;
+        color: #f0f0f2;
+        background: #101012;
+        border: 1px solid #2a2a30;
+        border-radius: 6px;
+        padding: 6px 8px;
+        max-height: 62px;
+        overflow-y: auto;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        align-items: center;
+      }
+      .hidden { display: none !important; }
     </style>
   </head>
   <body>
     <div class="hud">
       <div class="top">
         <span id="hudDot" class="dot ok"></span>
-        <span id="hudTitle" class="title">Ready · ⌘⇧Space studio · ⌘⇧R read</span>
-        <button id="btnHudRead" class="btn" type="button">OCR</button>
-        <button id="btnHudOpen" class="btn" type="button">Open</button>
+        <span id="hudTitle" class="title">Ready · ⌘⇧R read room</span>
+        <span id="hudWait" class="wait-badge hidden"></span>
+        <button id="btnHudRead" class="btn" type="button">Read Room</button>
+        <button id="btnHudOpen" class="btn" type="button">Studio</button>
       </div>
       <div id="hudTags" class="tags">
         <span class="tag stealth">Office Mode</span>
-        <span class="tag">Waiting for chat</span>
+        <span class="tag">⌘⇧Space studio</span>
+      </div>
+      <div id="hudSummary" class="summary hidden"></div>
+      <div id="hudReply" class="reply-box hidden"></div>
+      <div id="hudActions" class="actions hidden">
+        <button id="btnHudApply" class="btn primary" type="button">Insert</button>
+        <button id="btnHudCopy" class="btn" type="button">Copy</button>
+        <button id="btnHudBuyTime" class="btn" type="button">Buy Time</button>
+        <button id="btnHudWaitTimer" class="btn" type="button">Start Wait</button>
+        <button id="btnHudCollapse" class="btn" type="button">Hide</button>
       </div>
     </div>
 
@@ -110,61 +160,164 @@
       };
 
       let stealth = true;
+      let currentBrief = null;
+      let currentReplyText = "";
+      let waitCountdownInterval = null;
 
-      function renderDecision(dec, roomLabel) {
+      function setExpanded(expanded) {
+        window.harness.resizeHud(expanded ? 370 : 340, expanded ? 210 : 76);
+      }
+
+      function renderCompactIdle() {
+        clearInterval(waitCountdownInterval);
+        document.getElementById("hudDot").className = "dot ok";
+        document.getElementById("hudTitle").textContent = stealth ? "Ready · ⌘⇧R read room" : "Watching Slack & Web · ⌘⇧R read room";
+        document.getElementById("hudWait").classList.add("hidden");
+        document.getElementById("hudSummary").classList.add("hidden");
+        document.getElementById("hudReply").classList.add("hidden");
+        document.getElementById("hudActions").classList.add("hidden");
+        document.getElementById("hudTags").innerHTML =
+          `<span class="tag stealth">${stealth ? "Office Mode" : "Normal"}</span><span class="tag">⌘⇧Space studio</span>`;
+        setExpanded(false);
+      }
+
+      function renderBrief(brief) {
+        currentBrief = brief;
+        currentReplyText = brief.suggestedReply || brief.buyTimeReply || "";
+        const isStealth = stealth;
+
         const dot = document.getElementById("hudDot");
-        const title = document.getElementById("hudTitle");
-        const tags = document.getElementById("hudTags");
-        if (!dec) {
-          dot.className = "dot ok";
-          title.textContent = stealth ? "Ready · ⌘⇧R scan" : "Ready · watching Slack & web";
-          tags.innerHTML = `<span class="tag stealth">${stealth ? "Office Mode" : "Normal Mode"}</span><span class="tag">⌘⇧Space studio</span>`;
-          return;
-        }
-        const isStealth = dec.presentation?.stealthMode ?? stealth;
-        dot.className = `dot ${isStealth ? "stealth" : dec.verdict === "RED" ? "red" : dec.verdict === "YELLOW" ? "warn" : "ok"}`;
-        title.textContent = dec.presentation?.headline || roomLabel || "Draft looks clean";
+        const waitEl = document.getElementById("hudWait");
+        const mins = brief.recommendedWaitMinutes || 0;
+        dot.className = `dot ${isStealth ? "stealth" : mins !== 0 ? "warn" : "ok"}`;
+
+        document.getElementById("hudTitle").textContent = `${brief.roomTitle} · ${brief.voiceMode}`;
+        waitEl.textContent = isStealth ? brief.stealthWaitLabel : brief.waitLabel;
+        waitEl.className = `wait-badge ${mins < 0 ? "red" : mins > 0 ? "warn" : "ok"}`;
+        waitEl.classList.remove("hidden");
 
         const chips = [];
-        if (dec.audience?.domain) {
-          chips.push(`<span class="tag">${isStealth ? dec.presentation?.audienceBadge || "·" : dec.audience.domain}</span>`);
+        if (brief.roomMood && brief.roomMood !== "calm") {
+          chips.push(`<span class="tag ${isStealth ? "stealth" : brief.roomMood === "heated" ? "red" : "warn"}">${isStealth ? "m:" + brief.roomMood[0] : brief.roomMood}</span>`);
         }
-        if (dec.roomHeat && dec.roomHeat !== "calm") {
-          chips.push(`<span class="tag ${isStealth ? "stealth" : "warn"}">${isStealth ? "h:" + dec.roomHeat[0] : "Heat: " + dec.roomHeat}</span>`);
+        for (const code of (brief.signalCodes || []).slice(0, 3)) {
+          const meta = TAG_LABELS[code] || { normal: code, stealth: "check", tone: "warn" };
+          chips.push(`<span class="tag ${isStealth ? "stealth" : meta.tone}">${isStealth ? meta.stealth : meta.normal}</span>`);
         }
+        if ((brief.recalledMemories || []).some((m) => m.sourceType === "todo")) {
+          chips.push(`<span class="tag ${isStealth ? "stealth" : "warn"}">${isStealth ? "todo" : "Open Loop"}</span>`);
+        }
+        document.getElementById("hudTags").innerHTML = chips.join("") || `<span class="tag">Calm room</span>`;
+
+        const sumEl = document.getElementById("hudSummary");
+        sumEl.textContent = isStealth ? (brief.recalledMemories?.[0]?.title ? `note: ${brief.recalledMemories[0].title}` : "Suggested phrasing ready") : brief.summary;
+        sumEl.classList.remove("hidden");
+
+        const repEl = document.getElementById("hudReply");
+        repEl.textContent = currentReplyText;
+        repEl.classList.toggle("hidden", !currentReplyText);
+
+        document.getElementById("btnHudWaitTimer").textContent = mins > 0 ? `Wait ${mins}m` : "Wait 20m";
+        document.getElementById("hudActions").classList.remove("hidden");
+        setExpanded(true);
+      }
+
+      function renderLiveDecision(dec, roomLabel) {
+        if (!dec) return;
+        const isStealth = dec.presentation?.stealthMode ?? stealth;
+        document.getElementById("hudDot").className =
+          `dot ${isStealth ? "stealth" : dec.verdict === "RED" ? "red" : dec.verdict === "YELLOW" ? "warn" : "ok"}`;
+        document.getElementById("hudTitle").textContent = dec.presentation?.headline || roomLabel || "Draft check";
+
+        const chips = [];
         for (const r of (dec.reasons || []).slice(0, 4)) {
           const meta = TAG_LABELS[r.code] || { normal: r.code, stealth: "check", tone: "warn" };
           chips.push(`<span class="tag ${isStealth ? "stealth" : meta.tone}">${isStealth ? meta.stealth : meta.normal}</span>`);
         }
-        if (!chips.length) chips.push(`<span class="tag">Clean</span>`);
-        tags.innerHTML = chips.join("");
+        document.getElementById("hudTags").innerHTML = chips.join("") || `<span class="tag">Clean</span>`;
       }
 
-      window.harness.onStealthChanged((v) => { stealth = v; renderDecision(null); });
-      window.harness.onHudDecision((dec) => renderDecision(dec));
-      window.harness.onHudScreenRead((layout) => {
-        document.getElementById("hudTitle").textContent = `OCR: ${layout.detectedRoomTitle}`;
-        const matched = (layout.matchedPeople || []).map((p) => `<span class="tag warn">${p.displayName}</span>`).join("");
-        document.getElementById("hudTags").innerHTML =
-          `<span class="tag">${(layout.messages || []).length} msgs</span>${matched || `<span class="tag">sidebar ignored: ${layout.ignoredSidebarCount}</span>`}`;
+      window.harness.onStealthChanged((v) => {
+        stealth = v;
+        if (currentBrief) renderBrief(currentBrief);
+        else renderCompactIdle();
+      });
+
+      window.harness.onHudBrief((brief) => renderBrief(brief));
+      window.harness.onHudDecision((dec) => {
+        if (dec) renderLiveDecision(dec);
       });
 
       document.getElementById("btnHudOpen").addEventListener("click", () => window.harness.showStudio());
-      document.getElementById("btnHudRead").addEventListener("click", async () => {
-        document.getElementById("hudTitle").textContent = "Reading screen…";
-        const res = await window.harness.call("/v1/screen/read", "POST");
-        if (res.ok && res.data) {
-          document.getElementById("hudTitle").textContent = `OCR: ${res.data.detectedRoomTitle}`;
-        } else {
-          document.getElementById("hudTitle").textContent = "Grant Screen Recording";
-        }
+      document.getElementById("btnHudCollapse").addEventListener("click", () => {
+        currentBrief = null;
+        renderCompactIdle();
       });
 
-      // Poll live Slack Desktop draft state from Swift daemon every 1.2s
+      document.getElementById("btnHudRead").addEventListener("click", async () => {
+        document.getElementById("hudTitle").textContent = "Reading room (Vision OCR)…";
+        await window.harness.triggerReadRoom();
+      });
+
+      document.getElementById("btnHudBuyTime").addEventListener("click", () => {
+        if (!currentBrief?.buyTimeReply) return;
+        currentReplyText = currentBrief.buyTimeReply;
+        document.getElementById("hudReply").textContent = currentReplyText;
+      });
+
+      document.getElementById("btnHudCopy").addEventListener("click", async () => {
+        if (!currentReplyText) return;
+        await navigator.clipboard.writeText(currentReplyText);
+        document.getElementById("btnHudCopy").textContent = "Copied";
+        setTimeout(() => (document.getElementById("btnHudCopy").textContent = "Copy"), 1200);
+      });
+
+      document.getElementById("btnHudApply").addEventListener("click", async () => {
+        if (!currentReplyText) return;
+        const res = await window.harness.call("/v1/live/apply", "POST", { text: currentReplyText });
+        if (res.ok && res.data?.ok) {
+          document.getElementById("btnHudApply").textContent = "Inserted";
+        } else {
+          await navigator.clipboard.writeText(currentReplyText);
+          document.getElementById("btnHudApply").textContent = "Copied (paste)";
+        }
+        setTimeout(() => (document.getElementById("btnHudApply").textContent = "Insert"), 1400);
+      });
+
+      document.getElementById("btnHudWaitTimer").addEventListener("click", async () => {
+        const mins = Math.max(15, currentBrief?.recommendedWaitMinutes || 20);
+        await window.harness.call("/v1/decisions", "POST", {
+          title: `Wait ${mins}m · ${currentBrief?.roomTitle || "Chat"}`,
+          situation: currentBrief?.summary || "Proactive wait",
+          choice: "wait",
+          status: "waiting",
+          reasoning: `Waiting ${mins}m before answering`,
+          waitMinutes: mins,
+        });
+        let secs = mins * 60;
+        clearInterval(waitCountdownInterval);
+        const waitEl = document.getElementById("hudWait");
+        waitEl.classList.remove("hidden");
+        waitCountdownInterval = setInterval(() => {
+          secs -= 1;
+          if (secs <= 0) {
+            clearInterval(waitCountdownInterval);
+            waitEl.textContent = "Ready to reply";
+            waitEl.className = "wait-badge ok";
+            return;
+          }
+          const m = Math.floor(secs / 60);
+          const s = String(secs % 60).padStart(2, "0");
+          waitEl.textContent = `Hold ${m}:${s}`;
+        }, 1000);
+      });
+
+      // Poll live Slack Desktop active state every 1.2s
       setInterval(async () => {
+        if (currentBrief) return;
         const res = await window.harness.call("/v1/live/active");
         if (res.ok && res.data && res.data.active && res.data.decision) {
-          renderDecision(res.data.decision, res.data.roomTitle);
+          renderLiveDecision(res.data.decision, res.data.roomTitle);
         }
       }, 1200);
     </script>

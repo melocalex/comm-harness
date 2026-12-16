@@ -429,6 +429,144 @@ public struct LLMRouter: Sendable {
         )
     }
 
+    /// Proactive pre-draft room briefing: reads incoming messages BEFORE the user even types,
+    /// recommends how long to wait (0 = now, 15m, 60m, tomorrow, or -1 = stay silent),
+    /// and drafts a natural human reply in the user's Leader or Casual voice.
+    public func briefRoomBeforeDraft(
+        conversation: ConversationRef,
+        window: [WindowMessage],
+        audience: AudienceProfile,
+        tier0Signals: [ReasonCode],
+        memories: [RetrievedMemory],
+        voiceGuide: String,
+        config: AppConfig
+    ) async -> ProactiveRoomBrief {
+        let voiceMode = (audience.domain.sphere == .work || audience.domain == .techCommunity || audience.riskTier == .high) ? "LEADER" : "CASUAL"
+        let sampleText = window.suffix(4).map(\.text).joined(separator: " ")
+        let defaultBuyTime = StealthCopy.defaultBuyTimeReply(draft: sampleText, audience: audience)
+
+        let hasPressure = tier0Signals.contains(.decisionPressure) || tier0Signals.contains(.prematureCommitment)
+        let hasBadTiming = tier0Signals.contains(.badTiming)
+        let defaultWaitMins = hasPressure ? 60 : (hasBadTiming ? 720 : 0)
+        let (defLabel, defStealth) = Self.formatWaitLabels(minutes: defaultWaitMins)
+
+        let fallback = ProactiveRoomBrief(
+            roomTitle: conversation.title,
+            audience: audience,
+            voiceMode: voiceMode,
+            roomMood: hasPressure ? "pressured" : "calm",
+            recommendedWaitMinutes: defaultWaitMins,
+            waitLabel: defLabel,
+            stealthWaitLabel: defStealth,
+            summary: hasPressure ? "They are pressing for a fast decision — waiting is an option." : "Normal thread; safe to answer briefly.",
+            suggestedReply: defaultBuyTime,
+            buyTimeReply: defaultBuyTime,
+            signalCodes: tier0Signals,
+            recalledMemories: memories,
+            providerId: "local.heuristic"
+        )
+
+        guard !window.isEmpty,
+              let target = resolveEndpoint(privacyBand: audience.privacyBand, config: config) else {
+            return fallback
+        }
+
+        let isCloud = target.isCloud
+        let chatText = window.suffix(8).map { msg in
+            let body = isCloud ? PrivacyRedactor.redact(msg.text, knownNames: conversation.participantNames).redactedText : msg.text
+            return "\(msg.who == "me" ? "ME" : (msg.sender ?? "THEM")): \(body)"
+        }.joined(separator: "\n")
+
+        let memText = memories.prefix(5).map { "- [\($0.sourceType)] \($0.title): \($0.excerpt)" }.joined(separator: "\n")
+
+        let sysPrompt = """
+        You are the user's proactive communication second brain. You read a chat room BEFORE the user types anything.
+        Your job:
+        1. Read the room temperature & subtext accurately.
+        2. Decide HOW LONG THE USER SHOULD WAIT before answering:
+           - 0 = safe to reply now
+           - 15 = pause 15 minutes to cool off or check facts
+           - 60 = wait 1 hour (rushed commitment / mild pressure)
+           - 180 = wait a few hours (heated or complex scope/money call)
+           - 720 = sleep on it / reply tomorrow morning (late night or high-stakes)
+           - -1 = do not reply / silence is the strongest move
+        3. Draft a SHORT, NATURAL human reply in the user's exact VOICE_MODE (\(voiceMode)) and language (PT-BR, EN, or ES — match the chat language).
+           CRITICAL: NEVER sound like AI, PR, or corporate support. ZERO em-dashes (—), ZERO en-dashes (–), ZERO emoji, ZERO clichés.
+        Return ONLY valid JSON:
+        {
+          "room_mood": "calm"|"pressured"|"tense"|"heated",
+          "recommended_wait_minutes": 0|15|60|180|720|-1,
+          "summary": "1 crisp direct sentence reading the room",
+          "suggested_reply": "short natural reply matching voice_mode and chat language",
+          "buy_time_reply": "short natural buy-time reply in chat language",
+          "extra_signals": ["DECISION_PRESSURE"|"ESCALATION_VS_CALM"|"BAD_TIMING"|"PROVOCATION"]
+        }
+        """
+
+        let userPrompt = """
+        ROOM: \(conversation.title) | domain=\(audience.domain.rawValue) | power=\(audience.powerDynamic.rawValue) | risk=\(audience.riskTier.rawValue)
+        VOICE_MODE: \(voiceMode)
+        USER_VOICE_GUIDE:
+        \(voiceGuide.prefix(2000))
+        SECOND_BRAIN_RECALL (people, open loops, past decisions):
+        \(memText.isEmpty ? "(none)" : memText)
+        RECENT_MESSAGES:
+        \(chatText)
+        """
+
+        guard let raw = try? await callChat(target: target, systemPrompt: sysPrompt, userPrompt: userPrompt, jsonMode: true, maxTokens: 380),
+              let json = extractJSONObject(from: raw),
+              let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return fallback
+        }
+
+        let mood = (parsed["room_mood"] as? String) ?? fallback.roomMood
+        let waitMins = (parsed["recommended_wait_minutes"] as? Int) ?? defaultWaitMins
+        let (waitLabel, stealthWaitLabel) = Self.formatWaitLabels(minutes: waitMins)
+        let summary = (parsed["summary"] as? String) ?? fallback.summary
+        let suggested = ((parsed["suggested_reply"] as? String) ?? defaultBuyTime)
+            .replacingOccurrences(of: "—", with: ",")
+            .replacingOccurrences(of: "–", with: "-")
+        let buyTime = ((parsed["buy_time_reply"] as? String) ?? defaultBuyTime)
+            .replacingOccurrences(of: "—", with: ",")
+            .replacingOccurrences(of: "–", with: "-")
+        let extraRaw = (parsed["extra_signals"] as? [String]) ?? []
+        var allCodes = tier0Signals
+        for codeStr in extraRaw {
+            if let c = ReasonCode(rawValue: codeStr), !allCodes.contains(c) {
+                allCodes.append(c)
+            }
+        }
+
+        return ProactiveRoomBrief(
+            roomTitle: conversation.title,
+            audience: audience,
+            voiceMode: voiceMode,
+            roomMood: mood,
+            recommendedWaitMinutes: waitMins,
+            waitLabel: waitLabel,
+            stealthWaitLabel: stealthWaitLabel,
+            summary: summary,
+            suggestedReply: suggested,
+            buyTimeReply: buyTime,
+            signalCodes: allCodes,
+            recalledMemories: memories,
+            providerId: target.providerId
+        )
+    }
+
+    public static func formatWaitLabels(minutes: Int) -> (normal: String, stealth: String) {
+        if minutes < 0 { return ("Skip / Stay silent", "skip") }
+        if minutes == 0 { return ("Reply now", "now") }
+        if minutes < 60 { return ("Wait \(minutes)m", "wait \(minutes)m") }
+        if minutes < 480 {
+            let hrs = max(1, minutes / 60)
+            return ("Wait \(hrs)h", "wait \(hrs)h")
+        }
+        return ("Wait until tomorrow", "tomorrow")
+    }
+
     // MARK: - Provider Resolution & HTTP Calls
 
     private struct ResolvedEndpoint {

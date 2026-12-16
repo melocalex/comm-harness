@@ -107,17 +107,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let res = try await screenRef.captureAndReadWindow(windowID: nil, knownProfiles: profiles)
                 return res.layout
             }
-            b.onLiveStatusRequest = { [weak self] in
+            b.onLiveStatusRequest = { [self] in
                 await MainActor.run {
-                    guard let self, let snap = self.lastSnapshot, !snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        return LiveActiveStatus(active: false, appName: "", roomTitle: "", decision: nil)
+                    let axOk = self.axAdapter.isAccessibilityGranted(prompt: false)
+                    let scrOk = self.screenAdapter.isScreenRecordingGranted()
+                    // Auto-start KeyGate if permission was just granted in System Settings
+                    if axOk && !self.keyGate.isRunning {
+                        _ = self.keyGate.start()
+                    }
+                    guard let snap = self.lastSnapshot, !snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return LiveActiveStatus(
+                            active: false,
+                            appName: "",
+                            roomTitle: "",
+                            draftText: "",
+                            accessibilityGranted: axOk,
+                            screenRecordingGranted: scrOk,
+                            keyGateRunning: self.keyGate.isRunning,
+                            decision: nil
+                        )
                     }
                     return LiveActiveStatus(
                         active: true,
                         appName: snap.platform.rawValue,
                         roomTitle: snap.windowTitle,
+                        draftText: snap.draftText,
+                        accessibilityGranted: axOk,
+                        screenRecordingGranted: scrOk,
+                        keyGateRunning: self.keyGate.isRunning,
                         decision: self.lastDecision
                     )
+                }
+            }
+            b.onLiveRewriteRequest = { [self] mode in
+                let snap = await MainActor.run { self.lastSnapshot }
+                guard let snap, !snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return nil
+                }
+                let req = EvaluateRequest(conversation: snap.toConversationRef(), draft: snap.draftText, window: snap.recentRows)
+                return await self.engine.rewrite(req, mode: mode)
+            }
+            b.onLiveApplyTextRequest = { [self] newText in
+                await MainActor.run {
+                    let ok = self.axAdapter.replaceFocusedDraft(with: newText)
+                    if ok {
+                        self.keyGate.updateState(policy: .pass, activeInSupportedApp: true)
+                    }
+                    return ok
                 }
             }
             do {

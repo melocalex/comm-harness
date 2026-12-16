@@ -403,6 +403,38 @@ public actor HarnessEngine {
         )
     }
 
+    /// Proactive pre-draft room reading: evaluates the room BEFORE the user starts typing,
+    /// recommending how long to wait and drafting a ready-to-use natural answer.
+    public func briefRoomBeforeDraft(
+        conversation: ConversationRef,
+        window: [WindowMessage],
+        localTimeISO: String? = nil
+    ) async -> ProactiveRoomBrief {
+        let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)
+        let audience = resolver.resolve(conversation)
+
+        let evalDate = localTimeISO.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
+        let t0 = tier0.evaluate(
+            request: EvaluateRequest(conversation: conversation, draft: "", window: window, isSendIntent: false, useLLM: false, localTimeISO: localTimeISO),
+            audience: audience,
+            config: config,
+            now: evalDate
+        )
+
+        let ragQuery = ([conversation.title] + conversation.participantNames + window.suffix(4).map(\.text)).joined(separator: " ")
+        let recalled = rag.search(query: ragQuery, entityKey: conversation.entityKey, domain: audience.domain, limit: 5)
+
+        return await llm.briefRoomBeforeDraft(
+            conversation: conversation,
+            window: window,
+            audience: audience,
+            tier0Signals: t0.findings.map(\.code),
+            memories: recalled,
+            voiceGuide: vault.loadVoiceMarkdown(),
+            config: config
+        )
+    }
+
     public func recordMessageSent(conversation: ConversationRef, outcomeKind: String = "clean_send") {
         tier0.recordSent(entityKey: conversation.entityKey)
         let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)
