@@ -652,6 +652,47 @@ html, body {
   color: var(--muted);
 }
 
+.tag-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.sig-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: #d4d4d8;
+}
+
+.sig-tag.warn {
+  border-color: #6b5214;
+  background: #241d0d;
+  color: #f3c969;
+}
+
+.sig-tag.red {
+  border-color: #6e272b;
+  background: #261214;
+  color: #f28b8e;
+}
+
+.sig-tag.ok {
+  border-color: #15594a;
+  background: #0e241f;
+  color: #5eead4;
+}
+
+.sig-tag.stealth {
+  border-color: #34343a;
+  background: #1b1b1e;
+  color: #a8a8b2;
+}
+
 .drill-prompt {
   font-size: 14px;
   line-height: 1.5;

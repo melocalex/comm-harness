@@ -847,6 +847,20 @@ public struct TelemetrySummary: Codable, Sendable {
     }
 }
 
+public struct LiveActiveStatus: Codable, Sendable {
+    public var active: Bool
+    public var appName: String
+    public var roomTitle: String
+    public var decision: EvaluationDecision?
+
+    public init(active: Bool, appName: String, roomTitle: String, decision: EvaluationDecision?) {
+        self.active = active
+        self.appName = appName
+        self.roomTitle = roomTitle
+        self.decision = decision
+    }
+}
+
 // MARK: - Provider & App Config
 
 public enum LLMProviderKind: String, Codable, Sendable, CaseIterable {

@@ -13,6 +13,7 @@ public final class LocalHTTPBridge: @unchecked Sendable {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     public var onReadScreenRequest: (@Sendable () async throws -> ParsedScreenLayout)?
+    public var onLiveStatusRequest: (@Sendable () async -> LiveActiveStatus?)?
 
     public init(engine: HarnessEngine, port: UInt16 = 48123, authToken: String = "") {
         self.engine = engine
@@ -381,6 +382,12 @@ public final class LocalHTTPBridge: @unchecked Sendable {
                 }
                 let layout = try await handler()
                 return try jsonResponse(status: 200, payload: layout, origin: origin)
+
+            case ("GET", "/v1/live/active"):
+                if let handler = onLiveStatusRequest, let status = await handler() {
+                    return try jsonResponse(status: 200, payload: status, origin: origin)
+                }
+                return try jsonResponse(status: 200, payload: LiveActiveStatus(active: false, appName: "", roomTitle: "", decision: nil), origin: origin)
 
             default:
                 return jsonError(status: 404, message: "not found", origin: origin)

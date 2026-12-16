@@ -167,11 +167,73 @@ async function refreshHealth() {
   }
 }
 
+const REASON_TAGS = {
+  PREMATURE_COMMITMENT: { normal: "Fast Commitment", stealth: "commit?", tone: "warn" },
+  DECISION_PRESSURE: { normal: "Decision Pressure", stealth: "defer?", tone: "warn" },
+  ESCALATION_VS_CALM: { normal: "Escalation vs Calm", stealth: "tone", tone: "red" },
+  IGNORED_DEESCALATION: { normal: "Ignored Cool-Down", stealth: "pace", tone: "red" },
+  BURST_N: { normal: "3rd in a Row (Burst)", stealth: "combine · ⏎⏎", tone: "warn" },
+  PROVOCATION: { normal: "Provocation", stealth: "soften", tone: "red" },
+  INSULT_PERSON: { normal: "Personal Jab", stealth: "phrasing", tone: "red" },
+  THREAT: { normal: "Threat / Ultimatum", stealth: "phrasing", tone: "red" },
+  DEHUMANIZE: { normal: "Dehumanizing", stealth: "review", tone: "red" },
+  SLUR_GROUP: { normal: "Hard Block (C3)", stealth: "review", tone: "red" },
+  EXCLAIM_EXCESS: { normal: "Extra !!!", stealth: "punct", tone: "warn" },
+  CAPS_EXCESS: { normal: "Heavy Caps", stealth: "caps", tone: "warn" },
+  REGISTER_INFORMAL: { normal: "Too Casual for Room", stealth: "register", tone: "warn" },
+  BAD_TIMING: { normal: "Off-Hours Work", stealth: "timing", tone: "warn" },
+  SLOGAN_BINARY: { normal: "Defensive Slogan", stealth: "specifics", tone: "warn" },
+  MORAL_HIGH_GROUND: { normal: "Moral High Ground", stealth: "tone", tone: "warn" },
+  RIGHTS_SHIELD: { normal: "Defensive Shield", stealth: "tone", tone: "warn" },
+  RISKY_ATTACHMENT: { normal: "Risky Attachment", stealth: "attach", tone: "red" },
+  LENGTH_OVER: { normal: "Long Draft", stealth: "tighten", tone: "warn" },
+  TOPIC_MIX: { normal: "Mixed Topics", stealth: "focus", tone: "warn" },
+};
+
+function renderSignalTagsHtml(dec, forceDetailed = false) {
+  if (!dec) return "";
+  const isStealth = forceDetailed ? false : Boolean(dec.presentation?.stealthMode);
+  const tags = [];
+
+  if (dec.roomHeat && dec.roomHeat !== "calm") {
+    tags.push(`<span class="sig-tag ${isStealth ? "stealth" : dec.roomHeat === "heated" ? "red" : "warn"}">${isStealth ? "h:" + dec.roomHeat[0] : "Heat: " + dec.roomHeat}</span>`);
+  }
+  for (const r of dec.reasons || []) {
+    const meta = REASON_TAGS[r.code] || { normal: r.code, stealth: "check", tone: "warn" };
+    tags.push(`<span class="sig-tag ${isStealth ? "stealth" : meta.tone}">${escapeHtml(isStealth ? meta.stealth : meta.normal)}</span>`);
+  }
+  if (!tags.length && dec.verdict === "GREEN") {
+    tags.push(`<span class="sig-tag ${isStealth ? "stealth" : "ok"}">${isStealth ? "ok" : "Clean draft"}</span>`);
+  }
+  return tags.join("");
+}
+
 $("globalStealthToggle").addEventListener("change", async (e) => {
   appState.stealthMode = e.target.checked;
   $("appTitle").textContent = appState.stealthMode ? "Draft Helper" : "Comm Harness";
   await window.harness.call("/v1/mode", "POST", { stealthMode: appState.stealthMode });
   evaluateLiveDraft(false);
+});
+
+$("globalHudToggle").addEventListener("change", async (e) => {
+  await window.harness.setHudVisible(e.target.checked);
+});
+
+window.harness.onStealthChanged((v) => {
+  appState.stealthMode = v;
+  $("globalStealthToggle").checked = v;
+  $("appTitle").textContent = v ? "Draft Helper" : "Comm Harness";
+  evaluateLiveDraft(false);
+});
+
+window.harness.onHudChanged((v) => {
+  $("globalHudToggle").checked = v;
+});
+
+window.harness.onToast((msg) => showToast(msg));
+
+window.harness.onScreenRead((layout) => {
+  applyScreenLayoutToSim(layout);
 });
 
 // MARK: - Dynamic Room Simulator
@@ -213,7 +275,7 @@ async function loadScenario(sc) {
   $("simReactionBanner").classList.add("hidden");
   $("interceptBar").classList.add("hidden");
   $("inspOCRBlock").classList.add("hidden");
-  $("liveChip").classList.add("hidden");
+  $("liveTagStrip").innerHTML = "";
 
   await window.harness.call("/v1/label", "POST", {
     conversation: currentConvRef(),
@@ -293,8 +355,9 @@ async function evaluateLiveDraft(isSendIntent) {
   const draft = $("simComposer").value.trim();
   if (!draft) {
     appState.lastDecision = null;
-    $("liveChip").classList.add("hidden");
+    $("liveTagStrip").innerHTML = "";
     $("interceptBar").classList.add("hidden");
+    window.harness.pushHudDecision(null);
     return null;
   }
 
@@ -315,16 +378,10 @@ async function evaluateLiveDraft(isSendIntent) {
   const dec = res.data;
   appState.lastDecision = dec;
   updateInspector(dec);
+  window.harness.pushHudDecision(dec);
 
-  const chip = $("liveChip");
-  const pres = dec.presentation;
-  if (pres && pres.chipText) {
-    chip.textContent = `${pres.chipText} · ${pres.audienceBadge}`;
-    chip.className = `live-chip ${pres.stealthMode ? "stealth" : dec.verdict === "RED" ? "alert" : "warn"}`;
-    chip.classList.remove("hidden");
-  } else {
-    chip.classList.add("hidden");
-  }
+  // Live tags above composer (discreet in Office Mode, full labels in Normal Mode)
+  $("liveTagStrip").innerHTML = renderSignalTagsHtml(dec, false);
   return dec;
 }
 
@@ -333,13 +390,14 @@ function updateInspector(dec) {
     $("inspAudience").textContent = appState.scenario.personaRole;
     $("inspVoiceMode").textContent = appState.scenario.domainDigit <= 4 ? "LEADER" : "CASUAL";
     $("inspVerdict").textContent = "GREEN";
-    $("inspSignals").textContent = "none";
+    $("inspTagList").innerHTML = `<span class="sig-tag">Waiting for draft</span>`;
     return;
   }
   $("inspAudience").textContent = `${dec.audience.domain} · ${dec.audience.riskTier}`;
   $("inspVoiceMode").textContent = dec.audience.domain === "close_friend" || dec.audience.domain === "family" || dec.audience.domain === "partner" ? "CASUAL" : "LEADER";
   $("inspVerdict").textContent = `${dec.verdict} (${dec.severity})`;
-  $("inspSignals").textContent = dec.reasons.length ? dec.reasons.map((r) => r.code).join(", ") : "none";
+  // Inspector always shows clear readable tags (Fast Commitment, Decision Pressure, etc.)
+  $("inspTagList").innerHTML = renderSignalTagsHtml(dec, true);
 
   const memBox = $("inspMemories");
   if (dec.recalledMemories && dec.recalledMemories.length > 0) {
@@ -395,6 +453,7 @@ function openInterceptBar(dec) {
   $("interceptHeadline").textContent = dec.presentation.headline || "review draft";
   $("interceptSubline").textContent = dec.presentation.subline || "";
   $("interceptBadge").textContent = dec.presentation.audienceBadge;
+  $("interceptTags").innerHTML = renderSignalTagsHtml(dec, !appState.stealthMode);
   $("interceptRewriteBox").classList.add("hidden");
   $("btnApplyRewrite").classList.add("hidden");
   bar.classList.remove("hidden");
@@ -470,7 +529,7 @@ async function triggerWaitOrSilence() {
 async function commitAndRoleplay(text, action) {
   $("simComposer").value = "";
   $("interceptBar").classList.add("hidden");
-  $("liveChip").classList.add("hidden");
+  $("liveTagStrip").innerHTML = "";
 
   appState.messages.push({ who: "me", sender: "You", text });
   renderThread();
@@ -535,7 +594,10 @@ $("btnReadScreen").addEventListener("click", async () => {
     showToast(res.data?.error || "Grant Screen Recording permission in Settings.");
     return;
   }
-  const layout = res.data;
+  applyScreenLayoutToSim(res.data);
+});
+
+function applyScreenLayoutToSim(layout) {
   $("simRoomName").textContent = layout.detectedRoomTitle || "Screen Capture";
   appState.messages = (layout.messages || []).map((m) => ({
     who: m.who,
@@ -548,8 +610,8 @@ $("btnReadScreen").addEventListener("click", async () => {
   renderThread();
   renderOCRMap(layout);
   evaluateLiveDraft(false);
-  showToast(`Read ${layout.messages.length} msgs (${layout.ignoredSidebarCount} sidebar items ignored).`);
-});
+  showToast(`Read ${(layout.messages || []).length} msgs (${layout.ignoredSidebarCount || 0} sidebar items ignored).`);
+}
 
 function renderOCRMap(layout) {
   const block = $("inspOCRBlock");

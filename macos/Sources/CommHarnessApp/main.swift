@@ -107,6 +107,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let res = try await screenRef.captureAndReadWindow(windowID: nil, knownProfiles: profiles)
                 return res.layout
             }
+            b.onLiveStatusRequest = { [weak self] in
+                await MainActor.run {
+                    guard let self, let snap = self.lastSnapshot, !snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return LiveActiveStatus(active: false, appName: "", roomTitle: "", decision: nil)
+                    }
+                    return LiveActiveStatus(
+                        active: true,
+                        appName: snap.platform.rawValue,
+                        roomTitle: snap.windowTitle,
+                        decision: self.lastDecision
+                    )
+                }
+            }
             do {
                 try b.start()
                 self.bridge = b

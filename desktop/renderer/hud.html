@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Draft Helper HUD</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 4px;
+        background: transparent;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+        color: #f0f0f2;
+        user-select: none;
+        overflow: hidden;
+      }
+      .hud {
+        background: rgba(20, 20, 22, 0.92);
+        border: 1px solid #2e2e34;
+        border-radius: 8px;
+        padding: 8px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        -webkit-app-region: drag;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #71717a;
+        flex-shrink: 0;
+      }
+      .dot.ok { background: #00d4aa; }
+      .dot.warn { background: #e5a00d; }
+      .dot.red { background: #e5484d; }
+      .dot.stealth { background: #a1a1aa; }
+      .title {
+        font-size: 12px;
+        font-weight: 600;
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .btn {
+        -webkit-app-region: no-drag;
+        background: #242428;
+        color: #d4d4d8;
+        border: 1px solid #34343a;
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: 10.5px;
+        cursor: pointer;
+      }
+      .btn:hover { background: #303036; color: #fff; }
+      .tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .tag {
+        font-size: 10px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        padding: 1px 6px;
+        border-radius: 4px;
+        border: 1px solid #303036;
+        background: #1b1b1e;
+        color: #c8c8d0;
+      }
+      .tag.warn { border-color: #6b5214; color: #f3c969; }
+      .tag.red { border-color: #6e272b; color: #f28b8e; }
+      .tag.stealth { border-color: #34343a; color: #a1a1aa; }
+    </style>
+  </head>
+  <body>
+    <div class="hud">
+      <div class="top">
+        <span id="hudDot" class="dot ok"></span>
+        <span id="hudTitle" class="title">Ready · ⌘⇧Space studio · ⌘⇧R read</span>
+        <button id="btnHudRead" class="btn" type="button">OCR</button>
+        <button id="btnHudOpen" class="btn" type="button">Open</button>
+      </div>
+      <div id="hudTags" class="tags">
+        <span class="tag stealth">Office Mode</span>
+        <span class="tag">Waiting for chat</span>
+      </div>
+    </div>
+
+    <script>
+      const TAG_LABELS = {
+        PREMATURE_COMMITMENT: { normal: "Fast Commitment", stealth: "commit?", tone: "warn" },
+        DECISION_PRESSURE: { normal: "Decision Pressure", stealth: "defer?", tone: "warn" },
+        ESCALATION_VS_CALM: { normal: "Escalation vs Calm", stealth: "tone", tone: "red" },
+        IGNORED_DEESCALATION: { normal: "Ignored Cool-Down", stealth: "pace", tone: "red" },
+        BURST_N: { normal: "3rd in a Row (Burst)", stealth: "combine", tone: "warn" },
+        PROVOCATION: { normal: "Provocation", stealth: "soften", tone: "red" },
+        INSULT_PERSON: { normal: "Personal Jab", stealth: "phrasing", tone: "red" },
+        SLUR_GROUP: { normal: "Hard Block (C3)", stealth: "review", tone: "red" },
+        EXCLAIM_EXCESS: { normal: "Extra !!!", stealth: "punct", tone: "warn" },
+        CAPS_EXCESS: { normal: "Heavy Caps", stealth: "caps", tone: "warn" },
+        BAD_TIMING: { normal: "Off-Hours", stealth: "timing", tone: "warn" },
+        SLOGAN_BINARY: { normal: "Defensive Slogan", stealth: "specifics", tone: "warn" },
+        RISKY_ATTACHMENT: { normal: "Risky Attachment", stealth: "attach", tone: "red" },
+      };
+
+      let stealth = true;
+
+      function renderDecision(dec, roomLabel) {
+        const dot = document.getElementById("hudDot");
+        const title = document.getElementById("hudTitle");
+        const tags = document.getElementById("hudTags");
+        if (!dec) {
+          dot.className = "dot ok";
+          title.textContent = stealth ? "Ready · ⌘⇧R scan" : "Ready · watching Slack & web";
+          tags.innerHTML = `<span class="tag stealth">${stealth ? "Office Mode" : "Normal Mode"}</span><span class="tag">⌘⇧Space studio</span>`;
+          return;
+        }
+        const isStealth = dec.presentation?.stealthMode ?? stealth;
+        dot.className = `dot ${isStealth ? "stealth" : dec.verdict === "RED" ? "red" : dec.verdict === "YELLOW" ? "warn" : "ok"}`;
+        title.textContent = dec.presentation?.headline || roomLabel || "Draft looks clean";
+
+        const chips = [];
+        if (dec.audience?.domain) {
+          chips.push(`<span class="tag">${isStealth ? dec.presentation?.audienceBadge || "·" : dec.audience.domain}</span>`);
+        }
+        if (dec.roomHeat && dec.roomHeat !== "calm") {
+          chips.push(`<span class="tag ${isStealth ? "stealth" : "warn"}">${isStealth ? "h:" + dec.roomHeat[0] : "Heat: " + dec.roomHeat}</span>`);
+        }
+        for (const r of (dec.reasons || []).slice(0, 4)) {
+          const meta = TAG_LABELS[r.code] || { normal: r.code, stealth: "check", tone: "warn" };
+          chips.push(`<span class="tag ${isStealth ? "stealth" : meta.tone}">${isStealth ? meta.stealth : meta.normal}</span>`);
+        }
+        if (!chips.length) chips.push(`<span class="tag">Clean</span>`);
+        tags.innerHTML = chips.join("");
+      }
+
+      window.harness.onStealthChanged((v) => { stealth = v; renderDecision(null); });
+      window.harness.onHudDecision((dec) => renderDecision(dec));
+      window.harness.onHudScreenRead((layout) => {
+        document.getElementById("hudTitle").textContent = `OCR: ${layout.detectedRoomTitle}`;
+        const matched = (layout.matchedPeople || []).map((p) => `<span class="tag warn">${p.displayName}</span>`).join("");
+        document.getElementById("hudTags").innerHTML =
+          `<span class="tag">${(layout.messages || []).length} msgs</span>${matched || `<span class="tag">sidebar ignored: ${layout.ignoredSidebarCount}</span>`}`;
+      });
+
+      document.getElementById("btnHudOpen").addEventListener("click", () => window.harness.showStudio());
+      document.getElementById("btnHudRead").addEventListener("click", async () => {
+        document.getElementById("hudTitle").textContent = "Reading screen…";
+        const res = await window.harness.call("/v1/screen/read", "POST");
+        if (res.ok && res.data) {
+          document.getElementById("hudTitle").textContent = `OCR: ${res.data.detectedRoomTitle}`;
+        } else {
+          document.getElementById("hudTitle").textContent = "Grant Screen Recording";
+        }
+      });
+
+      // Poll live Slack Desktop draft state from Swift daemon every 1.2s
+      setInterval(async () => {
+        const res = await window.harness.call("/v1/live/active");
+        if (res.ok && res.data && res.data.active && res.data.decision) {
+          renderDecision(res.data.decision, res.data.roomTitle);
+        }
+      }, 1200);
+    </script>
+  </body>
+</html>

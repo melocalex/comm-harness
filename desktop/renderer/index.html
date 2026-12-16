@@ -23,10 +23,15 @@
 
         <div class="sidebar-bottom">
           <label class="toggle-row">
-            <span>Office Mode</span>
+            <span>Floating HUD</span>
+            <input id="globalHudToggle" type="checkbox" checked />
+          </label>
+          <label class="toggle-row">
+            <span>Office Mode (⌘⇧H)</span>
             <input id="globalStealthToggle" type="checkbox" checked />
           </label>
           <div class="conn-line" id="connStatus">Connecting…</div>
+          <div class="muted text-xs">⌘⇧Space toggle · ⌘⇧R OCR</div>
         </div>
       </aside>
 
@@ -77,6 +82,7 @@
                   <span id="interceptBadge" class="tag">w-ext</span>
                   <button id="btnCloseIntercept" class="btn-ghost" type="button">✕</button>
                 </div>
+                <div id="interceptTags" class="tag-strip"></div>
                 <div id="interceptSubline" class="muted text-sm"></div>
                 <div id="interceptRewriteBox" class="rewrite-preview hidden"></div>
                 <div class="intercept-actions">
@@ -90,7 +96,7 @@
 
               <div class="composer-box">
                 <div class="composer-meta">
-                  <span id="liveChip" class="live-chip hidden"></span>
+                  <div id="liveTagStrip" class="tag-strip"></div>
                   <span class="muted text-xs">Enter to send · Shift+Enter newline · 3rd rapid msg holds</span>
                 </div>
                 <div class="composer-row">
@@ -109,7 +115,7 @@
                 <div class="kv-row"><span>Audience</span><span id="inspAudience" class="mono">—</span></div>
                 <div class="kv-row"><span>Voice mode</span><span id="inspVoiceMode" class="mono">LEADER</span></div>
                 <div class="kv-row"><span>Verdict</span><span id="inspVerdict" class="mono">GREEN</span></div>
-                <div class="kv-row"><span>Signals</span><span id="inspSignals" class="mono">none</span></div>
+                <div id="inspTagList" class="tag-strip" style="margin-top: 4px"></div>
               </div>
 
               <div class="insp-block">
