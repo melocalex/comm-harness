@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let configStore = ConfigStore()
     private lazy var engine = HarnessEngine(configStore: configStore)
     private let axAdapter = SlackAXAdapter()
+    private let screenAdapter = ScreenVisionAdapter()
     private let keyGate = KeyGate()
     private let overlay = OverlayController()
     private var bridge: LocalHTTPBridge?
@@ -23,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory) // Subtle menu-bar-only app (no Dock icon)
 
-        let vm = AppViewModel(engine: engine, axAdapter: axAdapter)
+        let vm = AppViewModel(engine: engine, axAdapter: axAdapter, screenAdapter: screenAdapter)
         self.viewModel = vm
 
         setupMenuBar()
@@ -58,7 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func rebuildMenu() {
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "Open Draft & Second Brain (⌘⇧S)", action: #selector(menuOpenWorkspace), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Room Simulator & Second Brain (⌘⇧S)", action: #selector(menuOpenWorkspace), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Read Screen Now · Vision OCR (⌘⇧R)", action: #selector(menuReadScreenNow), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
 
         let stealthItem = NSMenuItem(title: "Toggle Office / Stealth Mode (⌘⇧H)", action: #selector(menuToggleStealth), keyEquivalent: "")
@@ -122,6 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyGate.onOpenScratchpad = { [weak self] in
             Task { @MainActor in
                 self?.openWorkspaceWindow()
+            }
+        }
+
+        keyGate.onReadScreen = { [weak self] in
+            Task { @MainActor in
+                await self?.triggerScreenReadNow()
             }
         }
 
@@ -293,6 +301,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuOpenWorkspace() { openWorkspaceWindow() }
+
+    @objc private func menuReadScreenNow() {
+        Task { @MainActor in
+            await triggerScreenReadNow()
+        }
+    }
+
+    private func triggerScreenReadNow() async {
+        do {
+            let ocr = try await screenAdapter.captureAndReadWindow(windowID: nil)
+            viewModel?.lastScreenOCR = ocr
+            viewModel?.selectedTab = 0
+            openWorkspaceWindow()
+        } catch {
+            viewModel?.statusBanner = error.localizedDescription
+            viewModel?.selectedTab = 0
+            openWorkspaceWindow()
+        }
+    }
 
     @objc private func menuToggleStealth() {
         Task {

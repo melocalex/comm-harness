@@ -6,14 +6,19 @@ import SwiftUI
 public final class AppViewModel: ObservableObject {
     public let engine: HarnessEngine
     public let axAdapter: SlackAXAdapter
+    public let screenAdapter: ScreenVisionAdapter
 
+    @Published public var selectedTab: Int = 0
     @Published public var config: AppConfig = AppConfig()
     @Published public var state: HarnessRuntimeState?
     @Published public var memories: [MemoryItem] = []
     @Published public var decisions: [DecisionRecord] = []
+    @Published public var profiles: [AudienceProfile] = []
     @Published public var telemetry: TelemetrySummary?
     @Published public var voiceMarkdown: String = ""
     @Published public var accessibilityGranted: Bool = false
+    @Published public var screenRecordingGranted: Bool = false
+    @Published public var lastScreenOCR: ScreenOCRResult?
 
     // Scratchpad & Decision Helper state
     @Published public var selectedDomain: Domain = .workClient
@@ -33,9 +38,10 @@ public final class AppViewModel: ObservableObject {
     @Published public var newMemoryKind: MemoryKind = .person
     @Published public var newMemoryTags: String = ""
 
-    public init(engine: HarnessEngine, axAdapter: SlackAXAdapter) {
+    public init(engine: HarnessEngine, axAdapter: SlackAXAdapter, screenAdapter: ScreenVisionAdapter = ScreenVisionAdapter()) {
         self.engine = engine
         self.axAdapter = axAdapter
+        self.screenAdapter = screenAdapter
     }
 
     public func refresh() async {
@@ -43,9 +49,11 @@ public final class AppViewModel: ObservableObject {
         self.state = await engine.runtimeState()
         self.memories = await engine.listMemories()
         self.decisions = await engine.listDecisions()
+        self.profiles = await engine.listProfiles()
         self.telemetry = await engine.telemetrySummary()
         self.voiceMarkdown = await engine.loadVoiceMarkdown()
         self.accessibilityGranted = axAdapter.isAccessibilityGranted(prompt: false)
+        self.screenRecordingGranted = screenAdapter.isScreenRecordingGranted()
     }
 
     public func saveSettings() async {
@@ -147,6 +155,34 @@ public final class AppViewModel: ObservableObject {
         statusBanner = "Memory saved to portable vault."
     }
 
+    public func saveMappedPerson(profile: AudienceProfile, roleLabel: String, teamLabel: String) async {
+        do {
+            try await engine.upsertAudienceProfile(profile)
+            let memBody = [
+                "Role: \(roleLabel)\(teamLabel.isEmpty ? "" : " (\(teamLabel))")",
+                profile.notes.map { "How to communicate: \($0)" },
+                profile.ifThenRule.map { "If-then rule: \($0)" },
+                profile.frictionTriggers.isEmpty ? nil : "Friction triggers: \(profile.frictionTriggers.joined(separator: ", "))"
+            ].compactMap { $0 }.joined(separator: " | ")
+
+            let mem = MemoryItem(
+                id: "person-\(profile.key)",
+                kind: .person,
+                title: "\(profile.displayName) (\(roleLabel))",
+                content: memBody,
+                tags: ["person", roleLabel.lowercased(), profile.domain.rawValue, profile.powerDynamic.rawValue] + (teamLabel.isEmpty ? [] : [teamLabel.lowercased()]),
+                entityKey: profile.key,
+                domain: profile.domain,
+                importance: profile.powerDynamic == .upward || profile.powerDynamic == .externalHighStakes ? 5 : 4
+            )
+            _ = try await engine.addMemory(mem)
+            await refresh()
+            statusBanner = "Mapped \(profile.displayName) (\(roleLabel)) to portable vault."
+        } catch {
+            statusBanner = "Could not save person: \(error.localizedDescription)"
+        }
+    }
+
     public func runRAGSearch() async {
         guard !ragQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             ragResults = []
@@ -190,7 +226,6 @@ public final class AppViewModel: ObservableObject {
 
 public struct MainWorkspaceView: View {
     @ObservedObject var vm: AppViewModel
-    @State private var selectedTab: Int = 0
 
     public init(vm: AppViewModel) {
         self.vm = vm
@@ -222,11 +257,13 @@ public struct MainWorkspaceView: View {
 
             Divider()
 
-            TabView(selection: $selectedTab) {
-                scratchpadTab.tabItem { Label("Draft & Decide", systemImage: "square.and.pencil") }.tag(0)
-                secondBrainTab.tabItem { Label("Second Brain", systemImage: "tray.full") }.tag(1)
-                settingsTab.tabItem { Label("Settings", systemImage: "slider.horizontal.3") }.tag(2)
-                reviewTab.tabItem { Label("Review", systemImage: "chart.bar") }.tag(3)
+            TabView(selection: $vm.selectedTab) {
+                RoomSimulatorView(vm: vm).tabItem { Label("Room Simulator", systemImage: "eye") }.tag(0)
+                PeopleMapView(vm: vm).tabItem { Label("People & Teams", systemImage: "person.3") }.tag(1)
+                scratchpadTab.tabItem { Label("Draft & Decide", systemImage: "square.and.pencil") }.tag(2)
+                secondBrainTab.tabItem { Label("Second Brain", systemImage: "tray.full") }.tag(3)
+                settingsTab.tabItem { Label("Settings", systemImage: "slider.horizontal.3") }.tag(4)
+                reviewTab.tabItem { Label("Review", systemImage: "chart.bar") }.tag(5)
             }
             .padding(14)
 
@@ -493,6 +530,16 @@ public struct MainWorkspaceView: View {
                     Text(vm.accessibilityGranted ? "Granted" : "Not granted")
                         .foregroundStyle(vm.accessibilityGranted ? .green : .orange)
                     Button("Open Settings") { vm.axAdapter.openAccessibilitySettings() }
+                }
+                HStack {
+                    Text("macOS Screen Recording (on-device Vision OCR):")
+                    Spacer()
+                    Text(vm.screenRecordingGranted ? "Granted" : "Not granted")
+                        .foregroundStyle(vm.screenRecordingGranted ? .green : .orange)
+                    Button("Open Settings") {
+                        _ = vm.screenAdapter.requestScreenRecordingPermission()
+                        vm.screenAdapter.openScreenRecordingSettings()
+                    }
                 }
                 HStack {
                     Text("Local Chrome Extension Bridge:")

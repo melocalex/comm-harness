@@ -177,6 +177,10 @@ public actor HarnessEngine {
         vault.loadProfiles()
     }
 
+    public func upsertAudienceProfile(_ profile: AudienceProfile) throws {
+        try vault.upsertProfile(profile)
+    }
+
     // MARK: - Evaluation Pipeline
 
     public func evaluate(_ request: EvaluateRequest) async -> EvaluationDecision {

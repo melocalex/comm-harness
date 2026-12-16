@@ -391,6 +391,7 @@ public struct EvaluateRequest: Codable, Sendable {
     public var isSendIntent: Bool
     public var useLLM: Bool
     public var localTimeISO: String?
+    public var customInstructions: String?
 
     public init(
         conversation: ConversationRef,
@@ -399,7 +400,8 @@ public struct EvaluateRequest: Codable, Sendable {
         hasAttachment: Bool = false,
         isSendIntent: Bool = false,
         useLLM: Bool = true,
-        localTimeISO: String? = nil
+        localTimeISO: String? = nil,
+        customInstructions: String? = nil
     ) {
         self.conversation = conversation
         self.draft = draft
@@ -408,6 +410,7 @@ public struct EvaluateRequest: Codable, Sendable {
         self.isSendIntent = isSendIntent
         self.useLLM = useLLM
         self.localTimeISO = localTimeISO
+        self.customInstructions = customInstructions
     }
 }
 

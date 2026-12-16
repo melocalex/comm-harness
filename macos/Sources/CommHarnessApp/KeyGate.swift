@@ -28,6 +28,7 @@ public final class KeyGate: @unchecked Sendable {
 
     public var onToggleStealth: (@Sendable () -> Void)?
     public var onOpenScratchpad: (@Sendable () -> Void)?
+    public var onReadScreen: (@Sendable () -> Void)?
     public var onPanic: (@Sendable () -> Void)?
     public var onBurstHeld: (@Sendable () -> Void)?
     public var onReturnIntercepted: (@Sendable (ReturnPolicy) -> Void)?
@@ -144,6 +145,13 @@ public final class KeyGate: @unchecked Sendable {
         // Global Scratchpad & Second Brain: Cmd+Shift+S (keyCode 1)
         if keyCode == 1 && flags.contains([.maskCommand, .maskShift]) && !flags.contains(.maskAlternate) {
             let cb = onOpenScratchpad
+            DispatchQueue.main.async { cb?() }
+            return nil
+        }
+
+        // Global Read Screen Now (on-device Vision OCR): Cmd+Shift+R (keyCode 15)
+        if keyCode == 15 && flags.contains([.maskCommand, .maskShift]) && !flags.contains(.maskAlternate) {
+            let cb = onReadScreen
             DispatchQueue.main.async { cb?() }
             return nil
         }
