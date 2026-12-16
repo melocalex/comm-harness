@@ -64,6 +64,11 @@ export function createSyncServer({
   function rateLimited(req) {
     const key = req.socket.remoteAddress || "unknown";
     const now = Date.now();
+    if (requestWindows.size > 1024) {
+      for (const [k, v] of requestWindows) {
+        if (now - v.start >= 60_000) requestWindows.delete(k);
+      }
+    }
     const window = requestWindows.get(key) || { start: now, count: 0 };
     if (now - window.start >= 60_000) { window.start = now; window.count = 0; }
     window.count += 1;
@@ -73,11 +78,12 @@ export function createSyncServer({
 
   function corsHeaders(origin) {
     const permitted = allowedOrigin && origin === allowedOrigin ? origin : null;
+    if (!permitted) return {};
     return {
-      "Access-Control-Allow-Origin": permitted || "null",
+      "Access-Control-Allow-Origin": permitted,
       "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      ...(permitted ? { Vary: "Origin" } : {}),
+      Vary: "Origin",
     };
   }
 
@@ -184,7 +190,7 @@ export function createSyncServer({
             return;
           }
         }
-        const tmp = `${blobFile}.tmp`;
+        const tmp = `${blobFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(stored), { mode: 0o600 });
         fs.renameSync(tmp, blobFile);
 

@@ -65,7 +65,9 @@ class ProtectedDraftActivity : AppCompatActivity() {
         }
 
         var lastCheckedText = ""
+        var lastCheckedRecipient = ""
         var lastCheckSafe = false
+        val secretPattern = Regex("(\\bsk-[A-Za-z0-9_-]{16,}\\b|\\bAIza[0-9A-Za-z_-]{20,}\\b|\\bgh[pousr]_[A-Za-z0-9]{20,}\\b|\\bxox[baprs]-[A-Za-z0-9-]{12,}\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 
         val checkBtn = Button(this).apply {
             text = "Run Local Safety Check"
@@ -84,8 +86,14 @@ class ProtectedDraftActivity : AppCompatActivity() {
                 )
                 val brief = Tier0Engine.offlineBrief(conv, listOf(WindowMessage(who = "me", text = text)))
                 val hasInsult = Tier0Engine.isDirectInsult(text)
+                val hasSecret = secretPattern.containsMatchIn(text)
                 lastCheckedText = text
-                if (hasInsult) {
+                lastCheckedRecipient = recipient
+                if (hasSecret) {
+                    lastCheckSafe = false
+                    statusView.text = "Held: Possible API key or credential detected (masked). Remove before transferring."
+                    statusView.setTextColor(Color.parseColor("#FCA5A5"))
+                } else if (hasInsult) {
                     lastCheckSafe = false
                     statusView.text = "Held: Direct insult detected — rewrite before transferring. Suggested timing: ${brief.waitLabel}"
                     statusView.setTextColor(Color.parseColor("#FCA5A5"))
@@ -106,20 +114,22 @@ class ProtectedDraftActivity : AppCompatActivity() {
             setOnClickListener {
                 val liveText = draftInput.text.toString().trim()
                 val recipient = recipientInput.text.toString().trim()
-                if (!lastCheckSafe || liveText != lastCheckedText || recipient.isBlank()) {
+                if (!lastCheckSafe || liveText != lastCheckedText || recipient != lastCheckedRecipient || recipient.isBlank()) {
                     Toast.makeText(
                         this@ProtectedDraftActivity,
-                        "Re-run Local Safety Check after any edit or missing recipient.",
+                        "Re-run Local Safety Check after any draft or recipient edit.",
                         Toast.LENGTH_SHORT
                     ).show()
                     return@setOnClickListener
                 }
+                val stealth = getSharedPreferences("comm_harness_prefs", MODE_PRIVATE).getBoolean("stealth_mode", true)
                 // Explicit share chooser — leaves text unsent inside target app; never silently touches clipboard!
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, liveText)
                 }
-                startActivity(Intent.createChooser(shareIntent, "Transfer unsent draft for $recipient"))
+                val chooserTitle = if (stealth) "Transfer unsent draft" else "Transfer unsent draft for $recipient"
+                startActivity(Intent.createChooser(shareIntent, chooserTitle))
             }
         }
 

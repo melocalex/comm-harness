@@ -157,11 +157,12 @@ public final class LocalHTTPBridge: @unchecked Sendable {
             return jsonError(status: 403, message: "forbidden origin", origin: nil)
         }
 
-        // Optional bearer token enforcement (health is open to localhost/extension for discovery)
+        // Optional bearer token enforcement (minimal health is open to loopback/extension for discovery)
         if !authToken.isEmpty && req.path != "/v1/health" {
             let auth = req.headers["authorization"] ?? ""
             let xToken = req.headers["x-comm-harness-token"] ?? ""
-            let ok = auth == "Bearer \(authToken)" || xToken == authToken
+            let expectedBearer = "Bearer \(authToken)"
+            let ok = Self.constantTimeEquals(auth, expectedBearer) || Self.constantTimeEquals(xToken, authToken)
             if !ok {
                 return jsonError(status: 401, message: "unauthorized", origin: req.headers["origin"])
             }
@@ -172,8 +173,23 @@ public final class LocalHTTPBridge: @unchecked Sendable {
         do {
             switch (req.method, req.path) {
             case ("GET", "/v1/health"):
+                // Minimal non-sensitive discovery payload (never expose vaultPath, counts, or model config unauthenticated)
+                struct MinimalHealth: Codable {
+                    let ok: Bool
+                    let stealthMode: Bool
+                    let stealthModeChangedAt: Date?
+                    let panicMode: Bool
+                    let bridgePort: UInt16
+                }
                 let state = await engine.runtimeState()
-                return try jsonResponse(status: 200, payload: state, origin: origin)
+                let minimal = MinimalHealth(
+                    ok: true,
+                    stealthMode: state.stealthMode,
+                    stealthModeChangedAt: state.stealthModeChangedAt,
+                    panicMode: state.panicMode,
+                    bridgePort: state.bridgePort
+                )
+                return try jsonResponse(status: 200, payload: minimal, origin: origin)
 
             case ("GET", "/v1/state"):
                 let state = await engine.runtimeState()
@@ -460,6 +476,9 @@ public final class LocalHTTPBridge: @unchecked Sendable {
             case ("POST", "/v1/live/apply"):
                 struct LiveApplyPayload: Codable { let text: String }
                 let p = try decoder.decode(LiveApplyPayload.self, from: req.body)
+                if Tier0Engine.isDirectInsult(p.text) {
+                    return jsonError(status: 422, message: "Refusing to apply direct insult text", origin: origin)
+                }
                 guard let handler = onLiveApplyTextRequest else {
                     return jsonError(status: 501, message: "Live apply unavailable", origin: origin)
                 }
@@ -474,15 +493,29 @@ public final class LocalHTTPBridge: @unchecked Sendable {
         }
     }
 
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count { diff |= a[i] ^ b[i] }
+        return diff == 0
+    }
+
     private func isAllowedOrigin(_ origin: String) -> Bool {
-        origin == "null"
-            || origin.hasPrefix("file://")
-            || origin.hasPrefix("chrome-extension://")
-            || origin.hasPrefix("http://127.0.0.1")
-            || origin.hasPrefix("http://localhost")
-            || origin == "https://web.telegram.org"
-            || origin == "https://app.slack.com"
-            || origin == "https://web.whatsapp.com"
+        // Never allow Origin: null (sandboxed iframes from arbitrary websites) or raw web app origins.
+        if origin.hasPrefix("chrome-extension://") {
+            guard let url = URL(string: origin),
+                  let host = url.host, !host.isEmpty else { return false }
+            return true
+        }
+        guard let url = URL(string: origin),
+              url.scheme == "http",
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" else {
+            return false
+        }
+        return true
     }
 
     private func jsonResponse<T: Encodable>(status: Int, payload: T, origin: String?) throws -> Data {

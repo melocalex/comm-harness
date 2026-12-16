@@ -53,11 +53,12 @@ test("blind E2EE sync relay stores ciphertext, rejects plaintext and wrong token
     });
     assert.equal(wrongRes.status, 403);
 
-    // Correct token retrieves and decrypts cleanly
+    // Correct token retrieves and decrypts cleanly; disallowed Origin must NEVER get Access-Control-Allow-Origin: null
     const getRes = await fetch(`${base}/v1/sync/${vaultId}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}`, Origin: "null" },
     });
     assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("access-control-allow-origin"), null);
     const env = await getRes.json();
 
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(env.nonceB64, "base64"));

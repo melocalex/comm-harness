@@ -84,8 +84,8 @@ class ChatAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
         val platform = when (pkg) {
-            "com.whatsapp" -> "whatsapp"
-            "org.telegram.messenger" -> "telegram"
+            "com.whatsapp", "com.whatsapp.w4b" -> "whatsapp"
+            "org.telegram.messenger", "org.telegram.messenger.web" -> "telegram"
             "com.Slack" -> "slack"
             "com.discord" -> "discord"
             else -> { if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) clearContext(); return }
@@ -219,12 +219,27 @@ class ChatAccessibilityService : AccessibilityService() {
         val insertBtn = Button(this).apply {
             text = "Insert"
             textSize = 11f
-            setOnClickListener { insertReplyIntoActiveComposer(currentBrief?.suggestedReply) }
+            setOnClickListener {
+                val shown = replyView?.text?.toString()
+                if (!shown.isNullOrBlank()) insertReplyIntoActiveComposer(shown)
+            }
         }
         val copyBtn = Button(this).apply {
             text = "Buy Time"
             textSize = 11f
-            setOnClickListener { insertReplyIntoActiveComposer(currentBrief?.buyTimeReply) }
+            setOnClickListener {
+                val bt = currentBrief?.buyTimeReply ?: return@setOnClickListener
+                if (replyView?.text?.toString() == bt) {
+                    insertReplyIntoActiveComposer(bt)
+                } else {
+                    // Always preview the exact Buy Time wording before inserting
+                    replyView?.text = bt
+                    if (currentStealth) {
+                        pillLabel?.removeCallbacks(mask)
+                        pillLabel?.postDelayed(mask, 10_000L)
+                    }
+                }
+            }
         }
         val waitActionBtn = Button(this).apply {
             text = "Wait 15m"
@@ -295,8 +310,8 @@ class ChatAccessibilityService : AccessibilityService() {
                 updatedAt = nowIso,
             )
         )
-        expanded = false
-        detailBox?.visibility = LinearLayout.GONE
+        pillLabel?.removeCallbacks(mask)
+        mask.run()
         val toastText = if (currentStealth) "Timer set (${mins}m)" else "Wait reminder set for ${mins}m"
         Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
 
@@ -336,8 +351,8 @@ class ChatAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             if (editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                expanded = false
-                detailBox?.visibility = LinearLayout.GONE
+                pillLabel?.removeCallbacks(mask)
+                mask.run()
                 return
             }
         }

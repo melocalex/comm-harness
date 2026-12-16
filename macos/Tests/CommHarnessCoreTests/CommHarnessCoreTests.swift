@@ -381,4 +381,40 @@ final class CommHarnessCoreTests: XCTestCase {
         let wrongKey = VaultSyncClient.generateSyncKeyBase64()
         XCTAssertThrowsError(try VaultSyncClient.decryptBundle(envelope, keyBase64: wrongKey))
     }
+
+    func testLocalHTTPBridgeRejectsNullAndPrefixSpoofOriginsAndHidesVaultPathFromHealth() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configStore = ConfigStore(configDirectory: dir.appendingPathComponent("cfg"))
+        let vault = SecondBrainVault(vaultPath: dir.appendingPathComponent("secret-vault-path").path)
+        let engine = HarnessEngine(configStore: configStore, vault: vault)
+        let port: UInt16 = UInt16.random(in: 49200...59000)
+        let bridge = LocalHTTPBridge(engine: engine, port: port, authToken: "tok-test-12345")
+        try bridge.start()
+        defer { bridge.stop() }
+        try await Task.sleep(for: .milliseconds(150))
+
+        // 1. Origin: null (sandboxed iframe) MUST be rejected with 403
+        var nullReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/health")!)
+        nullReq.setValue("null", forHTTPHeaderField: "Origin")
+        let (_, nullResp) = try await URLSession.shared.data(for: nullReq)
+        XCTAssertEqual((nullResp as? HTTPURLResponse)?.statusCode, 403)
+
+        // 2. Prefix-spoofed Origin: http://localhost.evil.com MUST be rejected with 403
+        var spoofReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/health")!)
+        spoofReq.setValue("http://localhost.evil.com", forHTTPHeaderField: "Origin")
+        let (_, spoofResp) = try await URLSession.shared.data(for: spoofReq)
+        XCTAssertEqual((spoofResp as? HTTPURLResponse)?.statusCode, 403)
+
+        // 3. Valid chrome-extension Origin on unauthenticated /v1/health succeeds WITHOUT leaking vaultPath
+        var okReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/health")!)
+        okReq.setValue("chrome-extension://abcdefghijklmnop", forHTTPHeaderField: "Origin")
+        let (okData, okResp) = try await URLSession.shared.data(for: okReq)
+        XCTAssertEqual((okResp as? HTTPURLResponse)?.statusCode, 200)
+        let okBody = String(decoding: okData, as: UTF8.self)
+        XCTAssertFalse(okBody.contains("secret-vault-path"))
+        XCTAssertFalse(okBody.contains("vaultPath"))
+        XCTAssertTrue(okBody.contains("stealthMode"))
+    }
 }

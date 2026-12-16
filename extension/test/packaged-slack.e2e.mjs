@@ -309,7 +309,7 @@ try {
   assert.equal(sent.length, 2, "Editing draft MUST revoke prior one-time override");
   assert.equal(await page.locator("#cguard-review").count(), 1, "Re-blocked after edit");
 
-  // Wait 5s again, click Allow original once, press Enter -> sends exactly once!
+  // Wait 5s again, click Allow original once, click Send button (pointerdown+click!) -> sends exactly once!
   await page.waitForTimeout(5300);
   await page.locator("#cguard-review").evaluate((h) => {
     const button = h.shadowRoot.querySelector('[data-act="override"]');
@@ -317,10 +317,10 @@ try {
     if (button.textContent !== "Confirm send raw") throw Error("Missing second confirmation");
     button.click();
   });
-  await mainEditor.press("Enter");
+  await mainSend.click();
   sent = await page.evaluate(() => window.sentEvents);
-  assert.equal(sent.length, 3, "Valid one-time override must allow sending once");
-  console.log("PASS 8: 5s timer never auto-sends; edit revokes override; valid override sends once");
+  assert.equal(sent.length, 3, "Valid one-time override must allow mouse Send (pointerdown+click) once");
+  console.log("PASS 8: 5s timer never auto-sends; edit revokes override; valid override sends once via mouse click");
 
   // 9. Wait 15m reminder & Extension Popup offline verification + Panic mode
   await mainEditor.click();

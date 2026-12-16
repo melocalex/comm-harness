@@ -287,19 +287,19 @@
       const previewTextEl = current.root.querySelector(".preview-text");
       const previewLabelEl = current.root.querySelector(".preview-label");
       const replaceBtn = current.root.querySelector('[data-act="replace"]');
-      if (stealthMode) { current.mask(); return; }
-      if (result.next) {
-        previewLabelEl.textContent = stealthMode ? "Suggested phrasing" : result.suggestionLabel || "Suggested replacement";
-        previewTextEl.textContent = result.next;
-        replaceBtn.disabled = false;
-      } else {
-        previewLabelEl.textContent = stealthMode ? "No automatic replacement" : "No safe replacement — rewrite or wait";
-        previewTextEl.textContent = "Clear the draft and rewrite what you actually need, or wait before replying.";
-        replaceBtn.disabled = true;
-      }
       if (result.risky && current.overrideBtn.hidden) {
         current.overrideBtn.hidden = false;
         current.until = Date.now() + Math.max(5, Number(result.holdSeconds || 5)) * 1000;
+      }
+      if (stealthMode) { current.mask(); return; }
+      if (result.next) {
+        previewLabelEl.textContent = result.suggestionLabel || "Suggested replacement";
+        previewTextEl.textContent = result.next;
+        replaceBtn.disabled = false;
+      } else {
+        previewLabelEl.textContent = "No safe replacement — rewrite or wait";
+        previewTextEl.textContent = "Clear the draft and rewrite what you actually need, or wait before replying.";
+        replaceBtn.disabled = true;
       }
       return;
     }
@@ -578,14 +578,18 @@
       waitBtn.hidden = false;
     }
 
-    if (result.next) {
-      previewLabelEl.textContent = stealthMode ? "Suggested phrasing" : result.suggestionLabel || "Suggested replacement";
-      previewTextEl.textContent = result.next;
-      replaceBtn.disabled = false;
+    if (!stealthMode) {
+      if (result.next) {
+        previewLabelEl.textContent = result.suggestionLabel || "Suggested replacement";
+        previewTextEl.textContent = result.next;
+        replaceBtn.disabled = false;
+      } else {
+        previewLabelEl.textContent = "No safe replacement — nothing left after removing insult";
+        previewTextEl.textContent = "Clear the draft and rewrite what you actually need, or wait before replying.";
+        replaceBtn.disabled = true;
+      }
     } else {
-      previewLabelEl.textContent = stealthMode ? "No automatic replacement" : "No safe replacement — nothing left after removing insult";
-      previewTextEl.textContent = "Clear the draft and rewrite what you actually need, or wait before replying.";
-      replaceBtn.disabled = true;
+      replaceBtn.disabled = !result.next;
     }
 
     if (!stealthMode && result.hint) {
@@ -968,9 +972,20 @@
         }
         return;
       }
-      if (["intercept_panel","intercept_hard_c3","hold_burst_newline"].includes(check.decision?.action)) {
+      if (["intercept_panel","intercept_hard_c3","hold_burst_newline","offer_wait_decision"].includes(check.decision?.action)) {
         result = {risky:true, action:"hold", severity:"C2", holdSeconds:5, next:null,
           flags:[{code:"BRIDGE",label:"Review before sending",tone:"danger"}]};
+      }
+    }
+    const keyNow = getTargetKey(el);
+    const sigNow = getTargetSignature(el);
+    if (sendEvent && sendEvent.type === "click" && st.allowedPointer) {
+      const ap = st.allowedPointer;
+      st.allowedPointer = null;
+      if (ap.id === keyNow && ap.targetSig === sigNow && ap.expires > Date.now()) {
+        // Paired click right after an already-approved pointerdown on the same Send button:
+        // do NOT double-count burst sends or re-block after consuming one-time override.
+        return;
       }
     }
     if (!result) {
@@ -978,6 +993,9 @@
       if (sendEvent) {
         recordConfirmedSend(el);
         st.override = null;
+        if (sendEvent.type === "pointerdown") {
+          st.allowedPointer = { id: keyNow, targetSig: sigNow, expires: Date.now() + 500 };
+        }
       }
       if (current && current.el === el) closePanel();
       return;
@@ -987,18 +1005,23 @@
       if (!result.risky) {
         // Optional suggestions (like English edits or task frustration polish) never block Enter
         recordConfirmedSend(el);
+        if (sendEvent.type === "pointerdown") {
+          st.allowedPointer = { id: keyNow, targetSig: sigNow, expires: Date.now() + 500 };
+        }
         if (current && current.el === el) closePanel();
         return;
       }
-      const keyNow = getTargetKey(el);
-      const sigNow = getTargetSignature(el);
       const ov = st.override;
       st.override = null; // Consume or discard immediately
       if (ov && ov.id === keyNow && ov.targetSig === sigNow && ov.expires > Date.now()) {
         recordConfirmedSend(el);
+        if (sendEvent.type === "pointerdown") {
+          st.allowedPointer = { id: keyNow, targetSig: sigNow, expires: Date.now() + 500 };
+        }
         if (current && current.el === el) closePanel();
         return;
       }
+      st.allowedPointer = null;
       sendEvent.preventDefault();
       sendEvent.stopImmediatePropagation();
       showPanel(el, result, true);

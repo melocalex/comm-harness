@@ -446,7 +446,9 @@ public final class LocalHistoryStore: @unchecked Sendable {
         language: String
     ) throws -> NormalizedHistoryMessage? {
         let trimmed = acceptedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 4, !Tier0Engine.isDirectInsult(trimmed) else { return nil }
+        guard trimmed.count >= 4,
+              !Tier0Engine.isDirectInsult(trimmed),
+              !PrivacyRedactor.redact(trimmed).containsSecret else { return nil }
         let msg = NormalizedHistoryMessage(
             id: "accepted::\(accountId)::\(conversationId)::\(UUID().uuidString)",
             source: source,

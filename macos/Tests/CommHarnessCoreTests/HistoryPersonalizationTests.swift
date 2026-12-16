@@ -381,6 +381,14 @@ final class HistoryPersonalizationTests: XCTestCase {
         )
         XCTAssertFalse(afterExclude.contains { $0.messageId == learned[0].id })
 
+        // Accepted suggestion containing a secret must NEVER be stored
+        await engine.recordAcceptedRewrite(
+            conversation: ravenDM,
+            originalDraft: "key",
+            acceptedText: "here is sk-TESTFAKE1234567890abcdef"
+        )
+        XCTAssertFalse(store.allMessages().contains { $0.text.contains("sk-TESTFAKE") })
+
         // Stealth ON: recordAcceptedRewrite MUST NOT persist anything + stealthModeChangedAt updates
         let beforeStealth = await engine.runtimeState().stealthModeChangedAt
         await engine.setStealthMode(true)
