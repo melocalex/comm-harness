@@ -17,7 +17,14 @@ public enum RewriteValidator {
         "let's align on",
         "moving forward,",
         "hope this helps",
+        "i hope this email finds you well",
+        "i hope this finds you well",
+        "best regards",
+        "kind regards",
+        "great question",
+        "i'd be happy to",
         "please do not hesitate to",
+        "please don't hesitate",
         "delve into",
         "foster a collaborative",
         "happy to circle back",
@@ -29,8 +36,12 @@ public enum RewriteValidator {
         "agradeco sua compreensao",
         "obrigado por trazer isso",
         "espero que isso ajude",
+        "espero que esteja bem",
+        "conforme alinhado",
+        "conforme conversado",
         "vamos alinhar nossas expectativas",
-        "fico a disposicao para quaisquer esclarecimentos",
+        "fico a disposicao",
+        "atenciosamente",
         "sem mais para o momento",
         "gostaria de expressar",
         // Spanish AI/PR-slop
@@ -39,8 +50,10 @@ public enum RewriteValidator {
         "gracias por traer esto a mi atencion",
         "espero que esto te ayude",
         "espero que esto ayude",
+        "espero que estes bien",
+        "saludos cordiales",
         "quedo a tu entera disposicion",
-        "quedo a disposicion para cualquier duda",
+        "quedo a disposicion",
         "alineemos nuestras expectativas",
         "agradecemos tu paciencia",
         "no dudes en contactarme"
@@ -75,8 +88,8 @@ public enum RewriteValidator {
             }
         }
 
-        // 2. Reject AI-style em-dash spam when the user didn't use em-dashes
-        if !origTrim.contains("—") && rewTrim.filter({ $0 == "—" }).count >= 2 {
+        // 2. Reject AI-style em-dash / en-dash when the user didn't use them
+        if !origTrim.contains("—") && !origTrim.contains("–") && (rewTrim.contains("—") || rewTrim.contains("–")) {
             reasons.append("em_dash_ai_style")
         }
 

@@ -67,7 +67,7 @@ public struct LLMRouter: Sendable {
 
         let userPrompt = """
         ROOM: domain=\(audience.domain.rawValue), power=\(audience.powerDynamic.rawValue), risk=\(audience.riskTier.rawValue), kind=\(request.conversation.kind.rawValue)
-        VOICE_NOTES: \(voiceGuide.prefix(350))
+        VOICE_NOTES: \(voiceGuide.prefix(1200))
         USER_ROOM_READING_INSTRUCTIONS: \(customInstr.isEmpty ? "(none)" : String(customInstr.prefix(400)))
         RECALLED_MEMORIES:
         \(memText.isEmpty ? "(none)" : memText)
@@ -164,10 +164,12 @@ public struct LLMRouter: Sendable {
         Return ONLY the rewritten message text, with no quotes, no preamble, and no explanation.
         """
 
+        let voiceMode = (audience.domain.sphere == .work || audience.domain == .techCommunity || audience.riskTier == .high) ? "LEADER" : "CASUAL"
         let userPrompt = """
+        VOICE_MODE: \(voiceMode)
         ROOM: domain=\(audience.domain.rawValue), power=\(audience.powerDynamic.rawValue), formality=\(audience.toneEnvelope.formalityMin)-\(audience.toneEnvelope.formalityMax)
         USER_VOICE_GUIDE:
-        \(voiceGuide.prefix(450))
+        \(voiceGuide.prefix(2400))
         USER_EXTRA_INSTRUCTIONS:
         \(customInstr.isEmpty ? "(none)" : String(customInstr.prefix(400)))
         RELEVANT_SECOND_BRAIN_MEMORIES:
@@ -245,7 +247,7 @@ public struct LLMRouter: Sendable {
 
         let userPrompt = """
         ROOM: domain=\(audience.domain.rawValue), risk=\(audience.riskTier.rawValue)
-        VOICE: \(voiceGuide.prefix(300))
+        VOICE: \(voiceGuide.prefix(1200))
         SECOND_BRAIN_MEMORIES_AND_PAST_DECISIONS:
         \(memText.isEmpty ? "(none)" : memText)
         SITUATION: \(safeSituation)
@@ -316,7 +318,7 @@ public struct LLMRouter: Sendable {
         DRILL_TITLE: \(drill.title)
         TARGET_ROOM: \(drill.domain.rawValue)
         SCENARIO: \(drill.prompt)
-        USER_VOICE_NOTES: \(voiceGuide.prefix(350))
+        USER_VOICE_NOTES: \(voiceGuide.prefix(1600))
         LONGITUDINAL_SECOND_BRAIN_MEMORIES:
         \(memText.isEmpty ? "(none)" : memText)
         USER_RESPONSE:
