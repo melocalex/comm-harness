@@ -59,6 +59,25 @@ public struct SecondBrainRAG: Sendable {
             ))
         }
 
+        for loop in vault.loadOpenLoops() {
+            let resPart = loop.resolutionNote.map { " | Resolution: \($0)" } ?? ""
+            let statusLabel = loop.status == .solved ? "SOLVED" : (loop.status == .waiting ? "WAITING" : "TODO")
+            let body = "[\(loop.area.rawValue.uppercased()) · \(statusLabel)] With \(loop.personOrRoom): \(loop.details)\(resPart)"
+            let text = "\(loop.title) \(loop.personOrRoom) \(body) \(loop.tags.joined(separator: " "))"
+            built.append(Self.makeDoc(
+                id: loop.id,
+                sourceType: loop.status == .solved ? "solved" : "todo",
+                title: "\(loop.title) (\(loop.personOrRoom))",
+                body: body,
+                tags: loop.tags + [loop.area.rawValue, loop.status.rawValue, loop.personOrRoom],
+                entityKey: loop.entityKey,
+                domain: loop.area == .love ? .partner : (loop.area == .personal ? .closeFriend : .workInternal),
+                importance: loop.status == .solved ? 0.55 : 0.95,
+                isPendingDecision: loop.status != .solved,
+                searchableText: text
+            ))
+        }
+
         let voice = vault.loadVoiceMarkdown().trimmingCharacters(in: .whitespacesAndNewlines)
         if !voice.isEmpty {
             built.append(Self.makeDoc(

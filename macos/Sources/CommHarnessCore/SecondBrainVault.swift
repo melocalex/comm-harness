@@ -7,6 +7,8 @@ public struct VaultMergeSummary: Codable, Sendable, Equatable {
     public var memoriesUpdated: Int
     public var decisionsAdded: Int
     public var decisionsUpdated: Int
+    public var openLoopsAdded: Int
+    public var openLoopsUpdated: Int
 }
 
 /// Portable, plain-text Second Brain vault (JSONL + Markdown).
@@ -15,6 +17,7 @@ public final class SecondBrainVault: @unchecked Sendable {
     public let vaultURL: URL
     public let memoriesURL: URL
     public let decisionsURL: URL
+    public let openLoopsURL: URL
     public let profilesURL: URL
     public let voiceURL: URL
     public let docsURL: URL
@@ -30,6 +33,7 @@ public final class SecondBrainVault: @unchecked Sendable {
         self.vaultURL = base
         self.memoriesURL = base.appendingPathComponent("memories.jsonl")
         self.decisionsURL = base.appendingPathComponent("decisions.jsonl")
+        self.openLoopsURL = base.appendingPathComponent("open_loops.jsonl")
         self.profilesURL = base.appendingPathComponent("profiles.json")
         self.voiceURL = base.appendingPathComponent("voice.md")
         self.docsURL = base.appendingPathComponent("docs", isDirectory: true)
@@ -84,6 +88,9 @@ public final class SecondBrainVault: @unchecked Sendable {
         }
         if !fm.fileExists(atPath: decisionsURL.path) {
             try "".write(to: decisionsURL, atomically: true, encoding: .utf8)
+        }
+        if !fm.fileExists(atPath: openLoopsURL.path) {
+            try "".write(to: openLoopsURL, atomically: true, encoding: .utf8)
         }
         if !fm.fileExists(atPath: profilesURL.path) {
             try saveProfiles([])
@@ -181,6 +188,38 @@ public final class SecondBrainVault: @unchecked Sendable {
         try saveDecisions(all)
     }
 
+    // MARK: - Open Loops / Solved Tracker (Work, Personal, Love)
+
+    public func loadOpenLoops() -> [OpenLoopItem] {
+        guard let raw = try? String(contentsOf: openLoopsURL, encoding: .utf8) else { return [] }
+        return raw.split(separator: "\n").compactMap { line in
+            guard let data = line.data(using: .utf8) else { return nil }
+            return try? decoder.decode(OpenLoopItem.self, from: data)
+        }
+    }
+
+    public func saveOpenLoops(_ items: [OpenLoopItem]) throws {
+        let sorted = items.sorted { $0.createdAt < $1.createdAt }
+        let lines = try sorted.compactMap { item -> String? in
+            let data = try lineEncoder.encode(item)
+            return String(data: data, encoding: .utf8)
+        }
+        let content = lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
+        try content.write(to: openLoopsURL, atomically: true, encoding: .utf8)
+    }
+
+    public func upsertOpenLoop(_ item: OpenLoopItem) throws {
+        var all = loadOpenLoops()
+        var updated = item
+        updated.updatedAt = Date()
+        if let idx = all.firstIndex(where: { $0.id == item.id }) {
+            all[idx] = updated
+        } else {
+            all.append(updated)
+        }
+        try saveOpenLoops(all)
+    }
+
     // MARK: - Voice & Docs
 
     public func loadVoiceMarkdown() -> String {
@@ -211,6 +250,7 @@ public final class SecondBrainVault: @unchecked Sendable {
             profiles: loadProfiles(),
             memories: loadMemories(includeDeleted: true),
             decisions: loadDecisions(),
+            openLoops: loadOpenLoops(),
             voiceMarkdown: loadVoiceMarkdown()
         )
     }
@@ -219,7 +259,8 @@ public final class SecondBrainVault: @unchecked Sendable {
         var summary = VaultMergeSummary(
             profilesAdded: 0, profilesUpdated: 0,
             memoriesAdded: 0, memoriesUpdated: 0,
-            decisionsAdded: 0, decisionsUpdated: 0
+            decisionsAdded: 0, decisionsUpdated: 0,
+            openLoopsAdded: 0, openLoopsUpdated: 0
         )
 
         // Merge profiles: user-pinned profiles are never overwritten by inferred ones; newer updatedAt wins otherwise
@@ -269,6 +310,21 @@ public final class SecondBrainVault: @unchecked Sendable {
             }
         }
         try saveDecisions(Array(localDecisions.values))
+
+        // Merge open loops (work / personal / love — solved vs open) by ID
+        var localLoops = Dictionary(uniqueKeysWithValues: loadOpenLoops().map { ($0.id, $0) })
+        for inc in incoming.openLoops {
+            if let cur = localLoops[inc.id] {
+                if inc.updatedAt > cur.updatedAt {
+                    localLoops[inc.id] = inc
+                    summary.openLoopsUpdated += 1
+                }
+            } else {
+                localLoops[inc.id] = inc
+                summary.openLoopsAdded += 1
+            }
+        }
+        try saveOpenLoops(Array(localLoops.values))
 
         // Merge voice.md only if local is empty
         if loadVoiceMarkdown().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !incoming.voiceMarkdown.isEmpty {

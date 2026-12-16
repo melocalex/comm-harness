@@ -13,6 +13,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var state: HarnessRuntimeState?
     @Published public var memories: [MemoryItem] = []
     @Published public var decisions: [DecisionRecord] = []
+    @Published public var openLoops: [OpenLoopItem] = []
     @Published public var profiles: [AudienceProfile] = []
     @Published public var telemetry: TelemetrySummary?
     @Published public var voiceMarkdown: String = ""
@@ -38,6 +39,13 @@ public final class AppViewModel: ObservableObject {
     @Published public var newMemoryKind: MemoryKind = .person
     @Published public var newMemoryTags: String = ""
 
+    // Open Loops (Work / Personal / Love — Left To Do vs Solved)
+    @Published public var loopFilterArea: String = "all"
+    @Published public var newLoopArea: LifeArea = .work
+    @Published public var newLoopPerson: String = ""
+    @Published public var newLoopTitle: String = ""
+    @Published public var newLoopDetails: String = ""
+
     public init(engine: HarnessEngine, axAdapter: SlackAXAdapter, screenAdapter: ScreenVisionAdapter = ScreenVisionAdapter()) {
         self.engine = engine
         self.axAdapter = axAdapter
@@ -49,6 +57,7 @@ public final class AppViewModel: ObservableObject {
         self.state = await engine.runtimeState()
         self.memories = await engine.listMemories()
         self.decisions = await engine.listDecisions()
+        self.openLoops = await engine.listOpenLoops()
         self.profiles = await engine.listProfiles()
         self.telemetry = await engine.telemetrySummary()
         self.voiceMarkdown = await engine.loadVoiceMarkdown()
@@ -183,6 +192,34 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    public func addNewOpenLoop() async {
+        guard !newLoopTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let person = newLoopPerson.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = OpenLoopItem(
+            area: newLoopArea,
+            personOrRoom: person.isEmpty ? "General" : person,
+            title: newLoopTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+            details: newLoopDetails.trimmingCharacters(in: .whitespacesAndNewlines),
+            status: .open
+        )
+        _ = try? await engine.saveOpenLoop(item)
+        newLoopPerson = ""
+        newLoopTitle = ""
+        newLoopDetails = ""
+        await refresh()
+        statusBanner = "Open loop tracked in portable RAG vault."
+    }
+
+    public func toggleOpenLoopStatus(_ item: OpenLoopItem, next: OpenLoopStatus) async {
+        var updated = item
+        updated.status = next
+        if next == .solved && updated.resolutionNote == nil {
+            updated.resolutionNote = "Marked solved"
+        }
+        _ = try? await engine.saveOpenLoop(updated)
+        await refresh()
+    }
+
     public func runRAGSearch() async {
         guard !ragQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             ragResults = []
@@ -259,11 +296,12 @@ public struct MainWorkspaceView: View {
 
             TabView(selection: $vm.selectedTab) {
                 RoomSimulatorView(vm: vm).tabItem { Label("Room Simulator", systemImage: "eye") }.tag(0)
-                PeopleMapView(vm: vm).tabItem { Label("People & Teams", systemImage: "person.3") }.tag(1)
-                scratchpadTab.tabItem { Label("Draft & Decide", systemImage: "square.and.pencil") }.tag(2)
-                secondBrainTab.tabItem { Label("Second Brain", systemImage: "tray.full") }.tag(3)
-                settingsTab.tabItem { Label("Settings", systemImage: "slider.horizontal.3") }.tag(4)
-                reviewTab.tabItem { Label("Review", systemImage: "chart.bar") }.tag(5)
+                CoachDrillsView(vm: vm).tabItem { Label("Coach Drills", systemImage: "figure.mind.and.body") }.tag(1)
+                PeopleMapView(vm: vm).tabItem { Label("People & Teams", systemImage: "person.3") }.tag(2)
+                scratchpadTab.tabItem { Label("Draft & Decide", systemImage: "square.and.pencil") }.tag(3)
+                secondBrainTab.tabItem { Label("Second Brain", systemImage: "tray.full") }.tag(4)
+                settingsTab.tabItem { Label("Settings", systemImage: "slider.horizontal.3") }.tag(5)
+                reviewTab.tabItem { Label("Review", systemImage: "chart.bar") }.tag(6)
             }
             .padding(14)
 
@@ -457,6 +495,81 @@ public struct MainWorkspaceView: View {
                             .textFieldStyle(.roundedBorder)
                         Button("Save Memory") { Task { await vm.addNewMemory() } }
                             .buttonStyle(.borderedProminent)
+                    }
+                }
+
+                Divider()
+
+                // Open Loops & Solved Tracker (Workplace, Personal, Love Life)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Open Loops · What's Left To Do vs. Solved")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Spacer()
+                        Picker("", selection: $vm.loopFilterArea) {
+                            Text("All").tag("all")
+                            Text("Work").tag("work")
+                            Text("Personal").tag("personal")
+                            Text("Love").tag("love")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+                    }
+
+                    HStack(spacing: 6) {
+                        Picker("", selection: $vm.newLoopArea) {
+                            Text("Work").tag(LifeArea.work)
+                            Text("Personal").tag(LifeArea.personal)
+                            Text("Love").tag(LifeArea.love)
+                        }
+                        .labelsHidden()
+                        .frame(width: 95)
+                        TextField("Who (person / team)", text: $vm.newLoopPerson)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 145)
+                        TextField("What's open / left to do…", text: $vm.newLoopTitle)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Add") { Task { await vm.addNewOpenLoop() } }
+                            .buttonStyle(.borderedProminent)
+                    }
+
+                    let filteredLoops = vm.openLoops.filter { vm.loopFilterArea == "all" || $0.area.rawValue == vm.loopFilterArea }
+                    if filteredLoops.isEmpty {
+                        Text("No open loops tracked yet. Add items from work, personal, or love life — the RAG recalls them automatically when you talk to that person.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(filteredLoops.reversed().prefix(12)) { loop in
+                            HStack(spacing: 8) {
+                                Text(loop.area.rawValue.uppercased())
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("\(loop.title) · \(loop.personOrRoom)")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .strikethrough(loop.status == .solved)
+                                        .foregroundStyle(loop.status == .solved ? .secondary : .primary)
+                                    if !loop.details.isEmpty {
+                                        Text(loop.details).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if loop.status != .solved {
+                                    Button("Mark Solved") {
+                                        Task { await vm.toggleOpenLoopStatus(loop, next: .solved) }
+                                    }
+                                    .controlSize(.mini)
+                                } else {
+                                    Button("Reopen") {
+                                        Task { await vm.toggleOpenLoopStatus(loop, next: .open) }
+                                    }
+                                    .controlSize(.mini)
+                                }
+                            }
+                            .padding(7)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                        }
                     }
                 }
 

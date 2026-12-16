@@ -8,6 +8,7 @@ public enum OrgRolePreset: String, CaseIterable, Identifiable {
     case otherTeam = "Other Team"
     case client = "Client / External"
     case community = "Community"
+    case partner = "Partner / Love Life"
     case friendFamily = "Friend / Family"
 
     public var id: String { rawValue }
@@ -18,6 +19,7 @@ public enum OrgRolePreset: String, CaseIterable, Identifiable {
         case .exec: return .recruitingExec
         case .client: return .workClient
         case .community: return .techCommunity
+        case .partner: return .partner
         case .friendFamily: return .closeFriend
         }
     }
@@ -27,7 +29,7 @@ public enum OrgRolePreset: String, CaseIterable, Identifiable {
         case .boss: return .upward
         case .exec, .client: return .externalHighStakes
         case .teammate, .otherTeam, .community: return .peer
-        case .friendFamily: return .casual
+        case .partner, .friendFamily: return .casual
         }
     }
 
@@ -39,6 +41,7 @@ public enum OrgRolePreset: String, CaseIterable, Identifiable {
         case .otherTeam: return "Clear context, no jargon, assume good intent"
         case .client: return "Polished, never commit scope/dates on the spot"
         case .community: return "Screenshots live forever; answer points, skip slogans"
+        case .partner: return "Warm, honest, pause before reacting when tense; track open commitments"
         case .friendFamily: return "Relaxed & natural"
         }
     }

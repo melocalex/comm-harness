@@ -8,6 +8,62 @@ public enum Sphere: String, Codable, Sendable, CaseIterable {
     case personal
 }
 
+public enum LifeArea: String, Codable, Sendable, CaseIterable {
+    case work
+    case personal
+    case love
+}
+
+public enum OpenLoopStatus: String, Codable, Sendable, CaseIterable {
+    case open
+    case waiting
+    case solved
+}
+
+/// Tracks what's still left to do, what's waiting, and what's already solved across work, personal, and love life.
+public struct OpenLoopItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var area: LifeArea
+    public var personOrRoom: String
+    public var entityKey: String?
+    public var title: String
+    public var details: String
+    public var status: OpenLoopStatus
+    public var resolutionNote: String?
+    public var dueAt: Date?
+    public var tags: [String]
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        area: LifeArea = .work,
+        personOrRoom: String,
+        entityKey: String? = nil,
+        title: String,
+        details: String = "",
+        status: OpenLoopStatus = .open,
+        resolutionNote: String? = nil,
+        dueAt: Date? = nil,
+        tags: [String] = [],
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.area = area
+        self.personOrRoom = personOrRoom
+        self.entityKey = entityKey
+        self.title = title
+        self.details = details
+        self.status = status
+        self.resolutionNote = resolutionNote
+        self.dueAt = dueAt
+        self.tags = tags
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
 public enum Domain: String, Codable, Sendable, CaseIterable {
     case workInternal = "work_internal"
     case workClient = "work_client"
@@ -15,6 +71,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
     case techCommunity = "tech_community"
     case closeFriend = "close_friend"
     case family = "family"
+    case partner = "partner"
     case unknown = "unknown"
 
     public var sphere: Sphere {
@@ -23,7 +80,18 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
             return .work
         case .techCommunity:
             return .community
-        case .closeFriend, .family:
+        case .closeFriend, .family, .partner:
+            return .personal
+        }
+    }
+
+    public var lifeArea: LifeArea {
+        switch self {
+        case .workInternal, .workClient, .recruitingExec, .unknown:
+            return .work
+        case .partner:
+            return .love
+        case .techCommunity, .closeFriend, .family:
             return .personal
         }
     }
@@ -34,7 +102,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
             return .externalHighStakes
         case .workInternal, .techCommunity:
             return .peer
-        case .closeFriend, .family:
+        case .closeFriend, .family, .partner:
             return .casual
         }
     }
@@ -43,7 +111,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
         switch self {
         case .workInternal, .workClient, .recruitingExec, .unknown:
             return .redactedCloud
-        case .techCommunity, .closeFriend, .family:
+        case .techCommunity, .closeFriend, .family, .partner:
             return .redactedCloud
         }
     }
@@ -56,6 +124,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
         case .techCommunity: return 4
         case .closeFriend: return 5
         case .family: return 6
+        case .partner: return 8
         case .unknown: return nil
         }
     }
@@ -68,6 +137,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
         case 4: return .techCommunity
         case 5: return .closeFriend
         case 6: return .family
+        case 8: return .partner
         default: return nil
         }
     }
@@ -80,6 +150,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
         case .techCommunity: return "community"
         case .closeFriend: return "friend"
         case .family: return "family"
+        case .partner: return "partner · love"
         case .unknown: return "?"
         }
     }
@@ -92,6 +163,7 @@ public enum Domain: String, Codable, Sendable, CaseIterable {
         case .techCommunity: return "comm"
         case .closeFriend: return "pers"
         case .family: return "fam"
+        case .partner: return "p-1"
         case .unknown: return "·"
         }
     }
@@ -193,7 +265,7 @@ public struct ToneEnvelope: Codable, Sendable, Equatable {
             return ToneEnvelope(formalityMin: 0.35, formalityMax: 0.75, maxExclamations: 2, allowEmoji: true, allowSlang: false)
         case .techCommunity:
             return ToneEnvelope(formalityMin: 0.3, formalityMax: 0.7, maxExclamations: 2, allowEmoji: true, allowSlang: false)
-        case .closeFriend, .family:
+        case .closeFriend, .family, .partner:
             return ToneEnvelope(formalityMin: 0.0, formalityMax: 0.5, maxExclamations: 5, allowEmoji: true, allowSlang: true)
         }
     }
@@ -696,15 +768,17 @@ public struct PortableVaultBundle: Codable, Sendable {
     public var profiles: [AudienceProfile]
     public var memories: [MemoryItem]
     public var decisions: [DecisionRecord]
+    public var openLoops: [OpenLoopItem]
     public var voiceMarkdown: String
 
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = 2,
         exportedAt: Date = Date(),
         machineName: String = Host.current().localizedName ?? "mac",
         profiles: [AudienceProfile],
         memories: [MemoryItem],
         decisions: [DecisionRecord],
+        openLoops: [OpenLoopItem] = [],
         voiceMarkdown: String
     ) {
         self.schemaVersion = schemaVersion
@@ -713,6 +787,7 @@ public struct PortableVaultBundle: Codable, Sendable {
         self.profiles = profiles
         self.memories = memories
         self.decisions = decisions
+        self.openLoops = openLoops
         self.voiceMarkdown = voiceMarkdown
     }
 }

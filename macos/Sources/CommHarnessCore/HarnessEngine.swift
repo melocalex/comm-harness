@@ -358,6 +358,32 @@ public actor HarnessEngine {
         )
     }
 
+    public func runCoachDrill(drill: CoachDrill, userResponse: String) async -> CoachFeedback {
+        let recalled = rag.search(query: "\(drill.category) \(drill.prompt) \(userResponse)", domain: drill.domain, limit: 4)
+        let feedback = await llm.evaluateCoachDrill(
+            drill: drill,
+            userResponse: userResponse,
+            memories: recalled,
+            voiceGuide: vault.loadVoiceMarkdown(),
+            config: config
+        )
+        // Store a concise longitudinal lesson in the portable vault if scores were evaluated
+        if !feedback.scores.isEmpty {
+            let scoreStr = feedback.scores.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)/10" }.joined(separator: ", ")
+            let mem = MemoryItem(
+                kind: .lesson,
+                title: "Coach drill · \(drill.category)",
+                content: "\(feedback.whatWentWrong) | Scores: \(scoreStr)",
+                tags: ["coach", drill.id, drill.domain.rawValue],
+                domain: drill.domain,
+                importance: 3
+            )
+            try? vault.upsertMemory(mem)
+            self.rag = SecondBrainRAG(vault: vault)
+        }
+        return feedback
+    }
+
     public func recordMessageSent(conversation: ConversationRef, outcomeKind: String = "clean_send") {
         tier0.recordSent(entityKey: conversation.entityKey)
         let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)
@@ -393,6 +419,16 @@ public actor HarnessEngine {
 
     public func listDecisions() -> [DecisionRecord] {
         vault.loadDecisions()
+    }
+
+    public func listOpenLoops() -> [OpenLoopItem] {
+        vault.loadOpenLoops()
+    }
+
+    public func saveOpenLoop(_ item: OpenLoopItem) throws -> OpenLoopItem {
+        try vault.upsertOpenLoop(item)
+        self.rag = SecondBrainRAG(vault: vault)
+        return item
     }
 
     public func saveDecision(_ record: DecisionRecord) throws -> DecisionRecord {

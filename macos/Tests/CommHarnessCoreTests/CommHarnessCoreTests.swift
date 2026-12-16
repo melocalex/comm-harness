@@ -207,4 +207,52 @@ final class CommHarnessCoreTests: XCTestCase {
         XCTAssertEqual(resolved.powerDynamic, .externalHighStakes)
         XCTAssertEqual(resolved.privacyBand, .localOnly)
     }
+
+    func testWorkPersonalLoveOpenLoopsAndSolvedRAG() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let vaultA = SecondBrainVault(vaultPath: dir.appendingPathComponent("mA").path)
+        let vaultB = SecondBrainVault(vaultPath: dir.appendingPathComponent("mB").path)
+
+        let workTodo = OpenLoopItem(
+            area: .work,
+            personOrRoom: "Sarah Chen",
+            title: "Send revised Q1 estimate",
+            details: "Include infra costs before committing",
+            status: .open
+        )
+        let loveTodo = OpenLoopItem(
+            area: .love,
+            personOrRoom: "Partner",
+            title: "Plan Saturday dinner and talk calmly about schedule",
+            details: "Promised to confirm restaurant by Thursday",
+            status: .open
+        )
+        let personalSolved = OpenLoopItem(
+            area: .personal,
+            personOrRoom: "Lucas",
+            title: "Split trip Airbnb cost",
+            details: "Sent Pix and confirmed",
+            status: .solved,
+            resolutionNote: "Paid and settled"
+        )
+
+        try vaultA.upsertOpenLoop(workTodo)
+        try vaultA.upsertOpenLoop(loveTodo)
+        try vaultA.upsertOpenLoop(personalSolved)
+
+        // Portable merge to second machine (e.g. Android / second Mac)
+        let summary = try vaultB.importAndMerge(vaultA.exportBundle())
+        XCTAssertEqual(summary.openLoopsAdded, 3)
+
+        let ragB = SecondBrainRAG(vault: vaultB)
+        let loveHits = ragB.search(query: "Saturday dinner restaurant Partner", domain: .partner)
+        XCTAssertEqual(loveHits.first?.id, loveTodo.id)
+        XCTAssertEqual(loveHits.first?.sourceType, "todo")
+
+        let solvedHits = ragB.search(query: "Airbnb Lucas split")
+        XCTAssertEqual(solvedHits.first?.id, personalSolved.id)
+        XCTAssertEqual(solvedHits.first?.sourceType, "solved")
+    }
 }

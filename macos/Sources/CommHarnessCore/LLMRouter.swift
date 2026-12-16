@@ -283,6 +283,75 @@ public struct LLMRouter: Sendable {
         )
     }
 
+    public func evaluateCoachDrill(
+        drill: CoachDrill,
+        userResponse: String,
+        memories: [RetrievedMemory],
+        voiceGuide: String,
+        config: AppConfig
+    ) async -> CoachFeedback {
+        let fallback = CoachFeedback(
+            drillId: drill.id,
+            drillTitle: drill.title,
+            whatWorked: "You engaged with the scenario directly instead of avoiding it.",
+            whatWentWrong: "No LLM configured yet — connect a cheap model in Settings (OpenRouter / Gemini Flash / Ollama) for full 7-part analytical critique.",
+            socialImpact: "Check PAUSE before sending: Pause, Assess consequences, Understand their side, Select what's needed, Express cleanly.",
+            alternativeResponse: StealthCopy.defaultBuyTimeReply(draft: userResponse, audience: AudienceProfile(key: drill.id, displayName: drill.title, domain: drill.domain)),
+            whyBetter: "Buys space when heat or stakes are high without sounding defensive.",
+            scores: [:],
+            nextExercise: "Try running this drill again once your cheap LLM key or Ollama model is active.",
+            providerId: "local.offline"
+        )
+
+        guard let target = resolveEndpoint(privacyBand: .redactedCloud, config: config) else {
+            return fallback
+        }
+
+        let isCloud = target.isCloud
+        let safeResp = isCloud ? PrivacyRedactor.redact(userResponse).redactedText : userResponse
+        let memText = memories.prefix(4).map { "- [\($0.sourceType)] \($0.title): \($0.excerpt)" }.joined(separator: "\n")
+
+        let userPrompt = """
+        DRILL_CATEGORY: \(drill.category)
+        DRILL_TITLE: \(drill.title)
+        TARGET_ROOM: \(drill.domain.rawValue)
+        SCENARIO: \(drill.prompt)
+        USER_VOICE_NOTES: \(voiceGuide.prefix(350))
+        LONGITUDINAL_SECOND_BRAIN_MEMORIES:
+        \(memText.isEmpty ? "(none)" : memText)
+        USER_RESPONSE:
+        \(safeResp)
+        """
+
+        guard let raw = try? await callChat(target: target, systemPrompt: CoachSystemPrompt.evaluationPrompt, userPrompt: userPrompt, jsonMode: true, maxTokens: 520),
+              let json = extractJSONObject(from: raw),
+              let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return fallback
+        }
+
+        var scores: [String: Int] = [:]
+        if let rawScores = parsed["scores"] as? [String: Any] {
+            for (k, v) in rawScores {
+                if let i = v as? Int { scores[k] = min(10, max(0, i)) }
+                else if let d = v as? Double { scores[k] = min(10, max(0, Int(d.rounded()))) }
+            }
+        }
+
+        return CoachFeedback(
+            drillId: drill.id,
+            drillTitle: drill.title,
+            whatWorked: (parsed["what_worked"] as? String) ?? "Clear intent.",
+            whatWentWrong: (parsed["what_went_wrong"] as? String) ?? "Watch tone and brevity.",
+            socialImpact: (parsed["social_impact"] as? String) ?? "",
+            alternativeResponse: (parsed["alternative_response"] as? String) ?? userResponse,
+            whyBetter: (parsed["why_better"] as? String) ?? "",
+            scores: scores,
+            nextExercise: (parsed["next_exercise"] as? String) ?? "",
+            providerId: target.providerId
+        )
+    }
+
     // MARK: - Provider Resolution & HTTP Calls
 
     private struct ResolvedEndpoint {

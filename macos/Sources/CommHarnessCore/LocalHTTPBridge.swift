@@ -268,6 +268,15 @@ public final class LocalHTTPBridge: @unchecked Sendable {
                 let list = await engine.listDecisions()
                 return try jsonResponse(status: 200, payload: list, origin: origin)
 
+            case ("GET", "/v1/loops"):
+                let list = await engine.listOpenLoops()
+                return try jsonResponse(status: 200, payload: list, origin: origin)
+
+            case ("POST", "/v1/loops"):
+                let item = try decoder.decode(OpenLoopItem.self, from: req.body)
+                let saved = try await engine.saveOpenLoop(item)
+                return try jsonResponse(status: 201, payload: saved, origin: origin)
+
             case ("POST", "/v1/decisions"):
                 struct NewDecisionPayload: Codable {
                     let id: String?
