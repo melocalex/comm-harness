@@ -1,0 +1,210 @@
+import XCTest
+@testable import CommHarnessCore
+
+final class CommHarnessCoreTests: XCTestCase {
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ch-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testBurstBufferHoldsOnThirdMessageAndPassesCorrections() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ConfigStore(configDirectory: dir.appendingPathComponent("cfg"))
+        let vault = SecondBrainVault(vaultPath: dir.appendingPathComponent("vault").path)
+        let engine = HarnessEngine(configStore: store, vault: vault)
+
+        let conv = ConversationRef(platform: .slack, workspace: "acme", conversationId: "c1", title: "#general", kind: .channel)
+        _ = try await engine.labelConversation(conversation: conv, digit: 1) // work_internal
+        let workDayISO = "2026-12-15T15:00:00Z" // Midday Tuesday (outside quiet hours)
+
+        // 1st and 2nd pass cleanly
+        let d1 = await engine.evaluate(EvaluateRequest(conversation: conv, draft: "first message about the deploy", useLLM: false, localTimeISO: workDayISO))
+        XCTAssertEqual(d1.action, .pass)
+        await engine.recordMessageSent(conversation: conv)
+
+        let d2 = await engine.evaluate(EvaluateRequest(conversation: conv, draft: "second message about logs", useLLM: false, localTimeISO: workDayISO))
+        XCTAssertEqual(d2.action, .pass)
+        await engine.recordMessageSent(conversation: conv)
+
+        // 3rd triggers burst hold
+        let d3 = await engine.evaluate(EvaluateRequest(conversation: conv, draft: "third rapid message right after", useLLM: false, localTimeISO: workDayISO))
+        XCTAssertEqual(d3.action, .holdBurstNewline)
+        XCTAssertTrue(d3.reasons.contains(where: { $0.code == .burstN }))
+
+        // Short *correction bypasses burst hold
+        let corr = await engine.evaluate(EvaluateRequest(conversation: conv, draft: "*deploy", useLLM: false, localTimeISO: workDayISO))
+        XCTAssertEqual(corr.action, .pass)
+    }
+
+    func testHardBlocklistC3AndOfficeStealthModeCopy() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ConfigStore(configDirectory: dir.appendingPathComponent("cfg"))
+        var cfg = AppConfig(stealthMode: true, hardBlocklist: ["badword"], vaultPath: dir.appendingPathComponent("vault").path)
+        try store.saveConfig(cfg)
+        let engine = HarnessEngine(configStore: store)
+
+        let conv = ConversationRef(platform: .slack, workspace: "acme", conversationId: "c2", title: "#client-x", kind: .channel)
+        let res = await engine.evaluate(EvaluateRequest(conversation: conv, draft: "this is complete badword right now", useLLM: false))
+
+        XCTAssertEqual(res.severity, .c3)
+        XCTAssertEqual(res.action, .interceptHardC3)
+        XCTAssertEqual(res.cooldownSeconds, 10)
+        // Office Stealth Mode must NEVER show embarrassing/emotional words
+        XCTAssertTrue(res.presentation.stealthMode)
+        XCTAssertEqual(res.presentation.dotStyle, "muted_alert")
+        XCTAssertFalse(res.presentation.headline.lowercased().contains("slur"))
+        XCTAssertFalse(res.presentation.headline.lowercased().contains("anger"))
+        XCTAssertEqual(res.presentation.headline, "review phrasing")
+
+        // Toggle off stealth mode -> normal mode shows direct factual phrasing
+        cfg.stealthMode = false
+        try await engine.updateConfig(cfg)
+        let resNormal = await engine.evaluate(EvaluateRequest(conversation: conv, draft: "this is complete badword right now", useLLM: false))
+        XCTAssertFalse(resNormal.presentation.stealthMode)
+        XCTAssertEqual(resNormal.presentation.dotStyle, "red")
+    }
+
+    func testDecisionPressureOffersWaitOption() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ConfigStore(configDirectory: dir.appendingPathComponent("cfg"))
+        let vault = SecondBrainVault(vaultPath: dir.appendingPathComponent("vault").path)
+        let engine = HarnessEngine(configStore: store, vault: vault)
+
+        let conv = ConversationRef(platform: .telegram, workspace: "tg", conversationId: "u123", title: "Alex Partner", kind: .dm)
+        let req = EvaluateRequest(
+            conversation: conv,
+            draft: "ok I can probably ship it tonight",
+            window: [WindowMessage(who: "them", text: "Need an answer now — can you commit before EOD?")],
+            useLLM: false
+        )
+        let decision = await engine.evaluate(req)
+        XCTAssertEqual(decision.action, .offerWaitDecision)
+        XCTAssertTrue(decision.decisionSupport?.detected == true)
+        XCTAssertFalse(decision.decisionSupport?.waitReplyOption.isEmpty ?? true)
+    }
+
+    func testAntiRoboticRewriteValidator() {
+        let orig = "isso aqui nao faz sentido, precisa corrigir @joao"
+        let robotic = "Compreendo sua frustração! Vamos alinhar nossas expectativas para resolver isso. Espero que isso ajude."
+        let bad = RewriteValidator.validate(original: orig, rewritten: robotic, mode: "minimal_edit")
+        XCTAssertFalse(bad.passed)
+        XCTAssertTrue(bad.reasons.contains(where: { $0.hasPrefix("robotic_cliche:") }))
+        XCTAssertTrue(bad.reasons.contains("dropped_mention:@joao"))
+
+        let human = "isso aqui ainda não fechou, precisa ajustar @joao"
+        let good = RewriteValidator.validate(original: orig, rewritten: human, mode: "minimal_edit")
+        XCTAssertTrue(good.passed, "Expected natural human rewrite to pass, got: \(good.reasons)")
+    }
+
+    func testPrivacyRedactorFailClosedAndRestore() {
+        let text = "Hey Carlos, send it to carlos@acme.com with key sk-1234567890abcdef12345"
+        let red = PrivacyRedactor.redact(text, knownNames: ["Carlos"])
+        XCTAssertTrue(red.containsSecret)
+        XCTAssertFalse(red.redactedText.contains("sk-1234567890abcdef12345"))
+        XCTAssertFalse(red.redactedText.contains("carlos@acme.com"))
+        XCTAssertFalse(red.redactedText.contains("Carlos"))
+        XCTAssertEqual(red.restore(red.redactedText), text)
+    }
+
+    func testSecondBrainPortableRAGAndMultiMachineMerge() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let vaultA = SecondBrainVault(vaultPath: dir.appendingPathComponent("machineA").path)
+        let vaultB = SecondBrainVault(vaultPath: dir.appendingPathComponent("machineB").path)
+
+        // Machine A stores a memory, a decision, and a user-pinned profile
+        let mem = MemoryItem(
+            kind: .lesson,
+            title: "Never rush pricing on Friday",
+            content: "Quando cliente pede orçamento sexta à noite, sempre esperar até segunda antes de responder.",
+            tags: ["pricing", "client"],
+            entityKey: "slack:acme:client-x",
+            domain: .workClient,
+            importance: 5
+        )
+        try vaultA.upsertMemory(mem)
+
+        let dec = DecisionRecord(
+            title: "Scope change on Client X",
+            situation: "Client asked for extra feature before Monday",
+            entityKey: "slack:acme:client-x",
+            domain: .workClient,
+            choice: .wait,
+            status: .waiting,
+            reasoning: "Wait 24h to estimate properly"
+        )
+        try vaultA.upsertDecision(dec)
+
+        let userProfile = AudienceProfile(
+            key: "slack:acme:client-x",
+            displayName: "Client X",
+            domain: .workClient,
+            source: .user,
+            confidence: 1.0
+        )
+        try vaultA.upsertProfile(userProfile)
+
+        // Export from Machine A and merge into Machine B (which had an inferred profile for same key)
+        let inferredOnB = AudienceProfile(
+            key: "slack:acme:client-x",
+            displayName: "Client X",
+            domain: .workInternal,
+            source: .inferred,
+            confidence: 0.6,
+            updatedAt: Date().addingTimeInterval(600)
+        )
+        try vaultB.upsertProfile(inferredOnB)
+
+        let bundle = vaultA.exportBundle()
+        let summary = try vaultB.importAndMerge(bundle)
+        XCTAssertEqual(summary.memoriesAdded, 1)
+        XCTAssertEqual(summary.decisionsAdded, 1)
+
+        // Verify accent-insensitive PT-BR RAG search works on Machine B
+        let ragB = SecondBrainRAG(vault: vaultB)
+        let hits = ragB.search(query: "orcamento sexta cliente", entityKey: "slack:acme:client-x", domain: .workClient)
+        XCTAssertFalse(hits.isEmpty)
+        XCTAssertEqual(hits.first?.id, mem.id)
+    }
+
+    func testStrictestMemberInGroupTightensProfile() {
+        let execProfile = AudienceProfile(
+            key: "slack:acme:ceo",
+            displayName: "Maria CEO",
+            domain: .recruitingExec,
+            powerDynamic: .externalHighStakes,
+            privacyBand: .localOnly,
+            source: .user,
+            confidence: 1.0
+        )
+        let groupProfile = AudienceProfile(
+            key: "slack:acme:random",
+            displayName: "#random",
+            domain: .workInternal,
+            powerDynamic: .peer,
+            privacyBand: .redactedCloud,
+            source: .user,
+            confidence: 1.0
+        )
+        let resolver = AudienceResolver(profiles: [execProfile, groupProfile])
+        let ref = ConversationRef(
+            platform: .slack,
+            workspace: "acme",
+            conversationId: "random",
+            title: "#random",
+            kind: .group,
+            participantNames: ["Maria CEO", "Dev Peer"]
+        )
+        let resolved = resolver.resolve(ref)
+        XCTAssertEqual(resolved.powerDynamic, .externalHighStakes)
+        XCTAssertEqual(resolved.privacyBand, .localOnly)
+    }
+}

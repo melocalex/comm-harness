@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Draft Helper (Comm Harness)",
+  "version": "0.1.0",
+  "description": "Subtle pre-send writing helper & second-brain gate for Telegram Web, Slack Web, and WhatsApp Web.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "http://127.0.0.1:48123/*",
+    "http://localhost:48123/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Draft Helper"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.telegram.org/*",
+        "https://app.slack.com/*",
+        "https://web.whatsapp.com/*"
+      ],
+      "js": ["shared/core-fallback.js", "content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

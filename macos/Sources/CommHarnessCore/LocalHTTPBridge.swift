@@ -1,0 +1,370 @@
+import Foundation
+import Network
+
+/// Lightweight loopback-only HTTP/1.1 bridge (127.0.0.1) so the Chrome extension (Telegram/Slack/WhatsApp Web)
+/// and local scripts share the exact same running Swift Core, LLM router, and Second Brain Vault.
+public final class LocalHTTPBridge: @unchecked Sendable {
+    private let engine: HarnessEngine
+    private let port: UInt16
+    private let authToken: String
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "comm-harness.http-bridge")
+
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+
+    public init(engine: HarnessEngine, port: UInt16 = 48123, authToken: String = "") {
+        self.engine = engine
+        self.port = port
+        self.authToken = authToken
+
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        self.encoder = enc
+
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        self.decoder = dec
+    }
+
+    public func start() throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(
+            host: NWEndpoint.Host("127.0.0.1"),
+            port: NWEndpoint.Port(rawValue: port)!
+        )
+        let listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] conn in
+            self?.handleConnection(conn)
+        }
+        listener.start(queue: queue)
+        self.listener = listener
+    }
+
+    public func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receiveRequest(conn: conn, buffer: Data())
+    }
+
+    private func receiveRequest(conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
+            guard let self else { conn.cancel(); return }
+            if error != nil {
+                conn.cancel()
+                return
+            }
+            var acc = buffer
+            if let data { acc.append(data) }
+
+            if let parsed = Self.parseHTTPRequest(acc) {
+                Task {
+                    let responseData = await self.route(parsed)
+                    conn.send(content: responseData, completion: .contentProcessed { _ in
+                        conn.cancel()
+                    })
+                }
+            } else if isComplete {
+                conn.cancel()
+            } else {
+                self.receiveRequest(conn: conn, buffer: acc)
+            }
+        }
+    }
+
+    struct ParsedRequest: Sendable {
+        let method: String
+        let path: String
+        let query: [String: String]
+        let headers: [String: String]
+        let body: Data
+    }
+
+    static func parseHTTPRequest(_ data: Data) -> ParsedRequest? {
+        guard let sepRange = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let headerData = data[..<sepRange.lowerBound]
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let reqLine = lines.first else { return nil }
+        let parts = reqLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let idx = line.firstIndex(of: ":") {
+                let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+
+        let bodyStart = sepRange.upperBound
+        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        if data.count - bodyStart < contentLength {
+            return nil // wait for remaining bytes
+        }
+        let body = data[bodyStart..<(bodyStart + contentLength)]
+
+        var path = rawTarget
+        var query: [String: String] = [:]
+        if let qIdx = rawTarget.firstIndex(of: "?") {
+            path = String(rawTarget[..<qIdx])
+            let qStr = String(rawTarget[rawTarget.index(after: qIdx)...])
+            for pair in qStr.split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                if kv.count == 2 {
+                    let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+                    let v = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                    query[k] = v
+                }
+            }
+        }
+
+        return ParsedRequest(method: method, path: path, query: query, headers: headers, body: Data(body))
+    }
+
+    private func route(_ req: ParsedRequest) async -> Data {
+        if req.method == "OPTIONS" {
+            return httpResponse(status: 204, body: Data(), origin: req.headers["origin"])
+        }
+
+        // Strict origin check for browser callers: allow chrome-extension://, localhost, 127.0.0.1, or no Origin (native/curl)
+        if let origin = req.headers["origin"], !isAllowedOrigin(origin) {
+            return jsonError(status: 403, message: "forbidden origin", origin: nil)
+        }
+
+        // Optional bearer token enforcement (health is open to localhost/extension for discovery)
+        if !authToken.isEmpty && req.path != "/v1/health" {
+            let auth = req.headers["authorization"] ?? ""
+            let xToken = req.headers["x-comm-harness-token"] ?? ""
+            let ok = auth == "Bearer \(authToken)" || xToken == authToken || (req.headers["origin"]?.hasPrefix("chrome-extension://") ?? false)
+            if !ok {
+                return jsonError(status: 401, message: "unauthorized", origin: req.headers["origin"])
+            }
+        }
+
+        let origin = req.headers["origin"]
+
+        do {
+            switch (req.method, req.path) {
+            case ("GET", "/v1/health"):
+                let state = await engine.runtimeState()
+                return try jsonResponse(status: 200, payload: state, origin: origin)
+
+            case ("GET", "/v1/state"):
+                let state = await engine.runtimeState()
+                return try jsonResponse(status: 200, payload: state, origin: origin)
+
+            case ("POST", "/v1/evaluate"):
+                let payload = try decoder.decode(EvaluateRequest.self, from: req.body)
+                let decision = await engine.evaluate(payload)
+                return try jsonResponse(status: 200, payload: decision, origin: origin)
+
+            case ("POST", "/v1/rewrite"):
+                struct RewritePayload: Codable {
+                    let request: EvaluateRequest
+                    let mode: String?
+                }
+                let payload = try decoder.decode(RewritePayload.self, from: req.body)
+                let res = await engine.rewrite(payload.request, mode: payload.mode ?? "minimal_edit")
+                return try jsonResponse(status: 200, payload: res, origin: origin)
+
+            case ("POST", "/v1/decide"):
+                struct DecidePayload: Codable {
+                    let conversation: ConversationRef?
+                    let situation: String
+                    let draft: String?
+                }
+                let payload = try decoder.decode(DecidePayload.self, from: req.body)
+                let advice = await engine.adviseDecision(
+                    conversation: payload.conversation,
+                    situation: payload.situation,
+                    draft: payload.draft ?? ""
+                )
+                return try jsonResponse(status: 200, payload: advice, origin: origin)
+
+            case ("POST", "/v1/sent"):
+                struct SentPayload: Codable {
+                    let conversation: ConversationRef
+                    let outcomeKind: String?
+                }
+                let payload = try decoder.decode(SentPayload.self, from: req.body)
+                await engine.recordMessageSent(conversation: payload.conversation, outcomeKind: payload.outcomeKind ?? "clean_send")
+                return try jsonResponse(status: 200, payload: ["ok": true], origin: origin)
+
+            case ("POST", "/v1/label"):
+                struct LabelPayload: Codable {
+                    let conversation: ConversationRef
+                    let digit: Int
+                    let applyToContainer: Bool?
+                    let ifThenRule: String?
+                }
+                let payload = try decoder.decode(LabelPayload.self, from: req.body)
+                let profile = try await engine.labelConversation(
+                    conversation: payload.conversation,
+                    digit: payload.digit,
+                    applyToContainer: payload.applyToContainer ?? false,
+                    ifThenRule: payload.ifThenRule
+                )
+                return try jsonResponse(status: 200, payload: profile, origin: origin)
+
+            case ("POST", "/v1/mode"):
+                struct ModePayload: Codable {
+                    let stealthMode: Bool?
+                    let panicMode: Bool?
+                    let pauseEntityKey: String?
+                    let pauseMinutes: Int?
+                    let releaseBurstEntityKey: String?
+                }
+                let payload = try decoder.decode(ModePayload.self, from: req.body)
+                if let stealth = payload.stealthMode { await engine.setStealthMode(stealth) }
+                if let panic = payload.panicMode { await engine.setPanicMode(panic) }
+                if let pKey = payload.pauseEntityKey { await engine.pauseConversation(entityKey: pKey, minutes: payload.pauseMinutes ?? 60) }
+                if let bKey = payload.releaseBurstEntityKey { await engine.releaseBurst(entityKey: bKey) }
+                let state = await engine.runtimeState()
+                return try jsonResponse(status: 200, payload: state, origin: origin)
+
+            case ("GET", "/v1/memories"):
+                let mems = await engine.listMemories()
+                return try jsonResponse(status: 200, payload: mems, origin: origin)
+
+            case ("POST", "/v1/memories"):
+                struct NewMemoryPayload: Codable {
+                    let kind: MemoryKind?
+                    let title: String
+                    let content: String
+                    let tags: [String]?
+                    let entityKey: String?
+                    let domain: Domain?
+                    let importance: Int?
+                }
+                let p = try decoder.decode(NewMemoryPayload.self, from: req.body)
+                let item = MemoryItem(
+                    kind: p.kind ?? .context,
+                    title: p.title,
+                    content: p.content,
+                    tags: p.tags ?? [],
+                    entityKey: p.entityKey,
+                    domain: p.domain,
+                    importance: p.importance ?? 3
+                )
+                let saved = try await engine.addMemory(item)
+                return try jsonResponse(status: 201, payload: saved, origin: origin)
+
+            case ("GET", "/v1/rag/search"):
+                let q = req.query["q"] ?? ""
+                let entity = req.query["entityKey"]
+                let domain = req.query["domain"].flatMap { Domain(rawValue: $0) }
+                let results = await engine.searchSecondBrain(query: q, entityKey: entity, domain: domain)
+                return try jsonResponse(status: 200, payload: results, origin: origin)
+
+            case ("GET", "/v1/decisions"):
+                let list = await engine.listDecisions()
+                return try jsonResponse(status: 200, payload: list, origin: origin)
+
+            case ("POST", "/v1/decisions"):
+                struct NewDecisionPayload: Codable {
+                    let id: String?
+                    let title: String
+                    let situation: String
+                    let entityKey: String?
+                    let domain: Domain?
+                    let choice: DecisionActionChoice?
+                    let status: DecisionStatus?
+                    let reasoning: String?
+                    let waitMinutes: Int?
+                    let outcome: String?
+                    let tags: [String]?
+                }
+                let p = try decoder.decode(NewDecisionPayload.self, from: req.body)
+                let waitDate = p.waitMinutes.map { Date().addingTimeInterval(TimeInterval($0 * 60)) }
+                let rec = DecisionRecord(
+                    id: p.id ?? UUID().uuidString.lowercased(),
+                    title: p.title,
+                    situation: p.situation,
+                    entityKey: p.entityKey,
+                    domain: p.domain,
+                    choice: p.choice ?? .wait,
+                    status: p.status ?? (p.choice == .actNow ? .acted : .waiting),
+                    reasoning: p.reasoning ?? "",
+                    waitUntil: waitDate,
+                    outcome: p.outcome,
+                    tags: p.tags ?? []
+                )
+                let saved = try await engine.saveDecision(rec)
+                return try jsonResponse(status: 201, payload: saved, origin: origin)
+
+            case ("GET", "/v1/vault/export"):
+                let bundle = await engine.exportPortableVault()
+                return try jsonResponse(status: 200, payload: bundle, origin: origin)
+
+            case ("POST", "/v1/vault/import"):
+                let bundle = try decoder.decode(PortableVaultBundle.self, from: req.body)
+                let summary = try await engine.importPortableVault(bundle)
+                return try jsonResponse(status: 200, payload: summary, origin: origin)
+
+            case ("GET", "/v1/telemetry/summary"):
+                let summary = await engine.telemetrySummary()
+                return try jsonResponse(status: 200, payload: summary, origin: origin)
+
+            default:
+                return jsonError(status: 404, message: "not found", origin: origin)
+            }
+        } catch {
+            return jsonError(status: 400, message: error.localizedDescription, origin: origin)
+        }
+    }
+
+    private func isAllowedOrigin(_ origin: String) -> Bool {
+        origin.hasPrefix("chrome-extension://")
+            || origin.hasPrefix("http://127.0.0.1")
+            || origin.hasPrefix("http://localhost")
+            || origin == "https://web.telegram.org"
+            || origin == "https://app.slack.com"
+            || origin == "https://web.whatsapp.com"
+    }
+
+    private func jsonResponse<T: Encodable>(status: Int, payload: T, origin: String?) throws -> Data {
+        let body = try encoder.encode(payload)
+        return httpResponse(status: status, body: body, origin: origin)
+    }
+
+    private func jsonError(status: Int, message: String, origin: String?) -> Data {
+        let body = (try? encoder.encode(["error": message])) ?? Data("{\"error\":\"error\"}".utf8)
+        return httpResponse(status: status, body: body, origin: origin)
+    }
+
+    private func httpResponse(status: Int, body: Data, origin: String?) -> Data {
+        let statusText: String
+        switch status {
+        case 200: statusText = "OK"
+        case 201: statusText = "Created"
+        case 204: statusText = "No Content"
+        case 400: statusText = "Bad Request"
+        case 401: statusText = "Unauthorized"
+        case 403: statusText = "Forbidden"
+        case 404: statusText = "Not Found"
+        default: statusText = "Error"
+        }
+        var headers = [
+            "HTTP/1.1 \(status) \(statusText)",
+            "Content-Type: application/json; charset=utf-8",
+            "Content-Length: \(body.count)",
+            "Connection: close",
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers: Content-Type, Authorization, X-Comm-Harness-Token"
+        ]
+        if let origin, isAllowedOrigin(origin) {
+            headers.append("Access-Control-Allow-Origin: \(origin)")
+        }
+        var data = Data((headers.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+        data.append(body)
+        return data
+    }
+}

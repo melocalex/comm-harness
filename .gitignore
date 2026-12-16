@@ -1,0 +1,37 @@
+# Personal spec drafts & local machine measurements (kept local only)
+comm-harness-spec-*.md
+medicoes/
+
+# Environment & secrets
+.env
+.env.*
+*.key
+*.pem
+config.local.json
+
+# Databases & runtime state
+*.db
+*.sqlite
+*.sqlite-*
+data/
+
+# Swift / macOS build artifacts
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+dist/
+*.app/
+*.dSYM/
+
+# Node / Chrome extension build artifacts
+node_modules/
+extension/dist/
+*.zip
+*.crx
+
+# macOS clutter
+.DS_Store
+._*

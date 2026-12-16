@@ -1,0 +1,97 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Draft Helper</title>
+    <style>
+      body {
+        width: 280px;
+        margin: 0;
+        padding: 12px;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+        background: #1c1c1e;
+        color: #f2f2f7;
+        font-size: 12px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .title {
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .status {
+        font-size: 11px;
+        color: #aeaeb2;
+      }
+      .card {
+        background: rgba(255, 255, 255, 0.06);
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+      }
+      input, button {
+        font-family: inherit;
+        font-size: 11.5px;
+      }
+      input[type="text"] {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(0, 0, 0, 0.25);
+        color: #f2f2f7;
+        margin-bottom: 6px;
+      }
+      button {
+        padding: 5px 10px;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.1);
+        color: #f2f2f7;
+        cursor: pointer;
+      }
+      .hint {
+        font-size: 10.5px;
+        color: #8e8e93;
+        line-height: 1.4;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="row">
+      <span class="title">Draft Helper</span>
+      <span id="bridgeStatus" class="status">checking…</span>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom: 6px">
+        <label for="stealthToggle">Office / Stealth Mode</label>
+        <input id="stealthToggle" type="checkbox" checked />
+      </div>
+      <div class="row" style="margin-bottom: 0">
+        <label for="panicToggle">Pause / Passthrough All</label>
+        <input id="panicToggle" type="checkbox" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight: 600; margin-bottom: 6px">Quick Second Brain Note</div>
+      <input id="memTitle" type="text" placeholder="Title (e.g. 'Wait 24h on scope commits')" />
+      <input id="memBody" type="text" placeholder="Detail / rule…" />
+      <button id="saveMemBtn" type="button">Save to Portable Vault</button>
+      <div id="memStatus" class="status" style="margin-top: 6px"></div>
+    </div>
+
+    <div class="hint">
+      Shortcuts in Telegram / Slack / WhatsApp Web:<br />
+      <b>Alt+Shift+H</b> toggle Office Mode · <b>Alt+1..6</b> tag room · <b>Alt+7</b> incident
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
