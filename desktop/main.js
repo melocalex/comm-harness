@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, shell, screen, nativeImage } = require("electron");
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, shell, screen, nativeImage, Notification } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
@@ -12,6 +12,71 @@ let swiftDaemon = null;
 let hudEnabled = true;
 let stealthMode = true;
 let isQuitting = false;
+const scheduledTimers = new Map();
+
+function waitTimersPath() {
+  return path.join(os.homedir(), ".config", "comm-harness", "wait-timers.json");
+}
+
+function loadSavedTimers() {
+  try {
+    return JSON.parse(fs.readFileSync(waitTimersPath(), "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function saveTimersList(list) {
+  try {
+    const dir = path.dirname(waitTimersPath());
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(waitTimersPath(), JSON.stringify(list, null, 2), { mode: 0o600 });
+  } catch {}
+}
+
+function scheduleWaitNotification({ id, roomTitle, minutes, draftText }) {
+  const timerId = id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const fireAtMs = Date.now() + Math.max(1, Number(minutes || 15)) * 60_000;
+  const entry = { id: timerId, roomTitle: roomTitle || "Chat", fireAtMs, draftText: draftText || "" };
+
+  const current = loadSavedTimers().filter((t) => t.fireAtMs > Date.now() && t.id !== timerId);
+  current.push(entry);
+  saveTimersList(current);
+  armWaitTimer(entry);
+  return entry;
+}
+
+function armWaitTimer(entry) {
+  const delayMs = Math.max(1000, entry.fireAtMs - Date.now());
+  if (scheduledTimers.has(entry.id)) clearTimeout(scheduledTimers.get(entry.id));
+  const handle = setTimeout(() => {
+    scheduledTimers.delete(entry.id);
+    const remaining = loadSavedTimers().filter((t) => t.id !== entry.id && t.fireAtMs > Date.now());
+    saveTimersList(remaining);
+
+    if (Notification.isSupported()) {
+      const notif = new Notification({
+        title: stealthMode ? "Draft reminder" : `Ready to revisit ${entry.roomTitle}`,
+        body: stealthMode ? "Saved note ready to review." : (entry.draftText ? entry.draftText.slice(0, 90) : "Wait window ended — open to decide."),
+        silent: false,
+      });
+      notif.on("click", () => {
+        if (process.platform === "darwin" && app.dock) app.dock.show();
+        mainWindow?.show();
+        mainWindow?.focus();
+      });
+      notif.show();
+    }
+  }, Math.min(delayMs, 2147483000));
+  scheduledTimers.set(entry.id, handle);
+}
+
+function restorePendingWaitTimers() {
+  const now = Date.now();
+  const valid = loadSavedTimers().filter((t) => t.fireAtMs > now);
+  saveTimersList(valid);
+  for (const t of valid) armWaitTimer(t);
+}
 
 function readBridgeConfig() {
   const cfgPath = path.join(os.homedir(), ".config", "comm-harness", "config.json");
@@ -307,6 +372,16 @@ ipcMain.handle("hud:triggerReadRoom", async () => {
   return { ok: true };
 });
 
+ipcMain.handle("wait:schedule", (_event, payload) => {
+  const entry = scheduleWaitNotification(payload || {});
+  return { ok: true, entry };
+});
+
+ipcMain.handle("wait:list", () => {
+  const list = loadSavedTimers().filter((t) => t.fireAtMs > Date.now());
+  return { ok: true, timers: list };
+});
+
 ipcMain.handle("app:showStudio", () => {
   if (process.platform === "darwin" && app.dock) app.dock.show();
   mainWindow?.show();
@@ -349,6 +424,7 @@ app.whenReady().then(async () => {
   createMainWindow();
   createHUDWindow();
   registerShortcuts();
+  restorePendingWaitTimers();
 
   app.on("activate", () => {
     if (mainWindow) {

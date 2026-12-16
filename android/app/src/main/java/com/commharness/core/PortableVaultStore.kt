@@ -44,4 +44,22 @@ class PortableVaultStore(private val vaultDir: File) {
         val f = File(vaultDir, "decisions.jsonl")
         f.appendText(json.encodeToString(DecisionRecord.serializer(), record) + "\n")
     }
+
+    fun saveBundle(bundle: PortableVaultBundle) {
+        if (bundle.voiceMarkdown.isNotBlank()) {
+            File(vaultDir, "voice.md").writeText(bundle.voiceMarkdown)
+        }
+        if (bundle.memories.isNotEmpty()) {
+            val text = bundle.memories.joinToString("\n") { json.encodeToString(MemoryItem.serializer(), it) } + "\n"
+            File(vaultDir, "memories.jsonl").writeText(text)
+        }
+        if (bundle.openLoops.isNotEmpty()) {
+            val text = bundle.openLoops.joinToString("\n") { json.encodeToString(OpenLoopItem.serializer(), it) } + "\n"
+            File(vaultDir, "open_loops.jsonl").writeText(text)
+        }
+        if (bundle.decisions.isNotEmpty()) {
+            val text = bundle.decisions.joinToString("\n") { json.encodeToString(DecisionRecord.serializer(), it) } + "\n"
+            File(vaultDir, "decisions.jsonl").writeText(text)
+        }
+    }
 }

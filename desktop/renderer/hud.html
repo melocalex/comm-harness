@@ -286,6 +286,11 @@
 
       document.getElementById("btnHudWaitTimer").addEventListener("click", async () => {
         const mins = Math.max(15, currentBrief?.recommendedWaitMinutes || 20);
+        await window.harness.scheduleWaitTimer({
+          roomTitle: currentBrief?.roomTitle || "Chat",
+          minutes: mins,
+          draftText: currentReplyText,
+        });
         await window.harness.call("/v1/decisions", "POST", {
           title: `Wait ${mins}m · ${currentBrief?.roomTitle || "Chat"}`,
           situation: currentBrief?.summary || "Proactive wait",

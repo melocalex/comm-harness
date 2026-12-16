@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld("harness", {
   pushHudDecision: (decision) => ipcRenderer.invoke("hud:pushDecision", decision),
   resizeHud: (width, height) => ipcRenderer.invoke("hud:resize", { width, height }),
   triggerReadRoom: () => ipcRenderer.invoke("hud:triggerReadRoom"),
+  scheduleWaitTimer: (payload) => ipcRenderer.invoke("wait:schedule", payload),
+  listWaitTimers: () => ipcRenderer.invoke("wait:list"),
   showStudio: () => ipcRenderer.invoke("app:showStudio"),
   onStealthChanged: (cb) => ipcRenderer.on("app:stealthChanged", (_e, v) => cb(v)),
   onHudChanged: (cb) => ipcRenderer.on("app:hudChanged", (_e, v) => cb(v)),

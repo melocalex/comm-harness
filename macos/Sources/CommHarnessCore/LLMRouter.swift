@@ -567,6 +567,102 @@ public struct LLMRouter: Sendable {
         return ("Wait until tomorrow", "tomorrow")
     }
 
+    /// Extracts new Open Loops ("left for me to do"), Solved Loop IDs, and durable Person/Rule Memories
+    /// from any chat conversation across work, personal, or love life.
+    public func extractSecondBrainUpdates(
+        conversation: ConversationRef,
+        window: [WindowMessage],
+        audience: AudienceProfile,
+        existingOpenLoops: [OpenLoopItem],
+        config: AppConfig
+    ) async -> ExtractedSecondBrainUpdates {
+        guard !window.isEmpty,
+              let target = resolveEndpoint(privacyBand: audience.privacyBand, config: config) else {
+            return ExtractedSecondBrainUpdates(providerId: "local.none")
+        }
+
+        let isCloud = target.isCloud
+        let chatText = window.suffix(12).map { msg in
+            let body = isCloud ? PrivacyRedactor.redact(msg.text, knownNames: conversation.participantNames).redactedText : msg.text
+            return "\(msg.who == "me" ? "ME" : (msg.sender ?? "THEM")): \(body)"
+        }.joined(separator: "\n")
+
+        let loopsText = existingOpenLoops
+            .filter { $0.status != .solved }
+            .prefix(15)
+            .map { "- id=\($0.id) | [\($0.area.rawValue)] \($0.personOrRoom): \($0.title)" }
+            .joined(separator: "\n")
+
+        let sysPrompt = """
+        You are the user's Second Brain knowledge extractor.
+        From the chat snippet, extract ONLY concrete, useful items (never invent fluff; return empty arrays if nothing stands out):
+        1. new_open_loops: concrete tasks/commitments/follow-ups left for the user to do (area: "work"|"personal"|"love").
+        2. solved_loop_ids: IDs from EXISTING_OPEN_LOOPS that this chat clearly resolved.
+        3. new_memories: durable communication or relationship insights (e.g. preferences, triggers, boundaries) for this person/room.
+        Match the chat language (PT-BR, EN, or ES). Keep titles short and concrete.
+        Return ONLY valid JSON:
+        {
+          "new_open_loops": [{"area": "work"|"personal"|"love", "person_or_room": "name", "title": "short action item", "details": "brief context"}],
+          "solved_loop_ids": ["existing-id"],
+          "new_memories": [{"kind": "person"|"rule"|"lesson"|"context", "title": "short title", "content": "1 concise sentence"}]
+        }
+        """
+
+        let userPrompt = """
+        ROOM: \(conversation.title) | default_area=\(audience.domain.lifeArea.rawValue) | domain=\(audience.domain.rawValue)
+        EXISTING_OPEN_LOOPS:
+        \(loopsText.isEmpty ? "(none)" : loopsText)
+        CHAT_SNIPPET:
+        \(chatText)
+        """
+
+        guard let raw = try? await callChat(target: target, systemPrompt: sysPrompt, userPrompt: userPrompt, jsonMode: true, maxTokens: 450),
+              let json = extractJSONObject(from: raw),
+              let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ExtractedSecondBrainUpdates(providerId: target.providerId)
+        }
+
+        let newLoops: [OpenLoopItem] = ((parsed["new_open_loops"] as? [[String: Any]]) ?? []).compactMap { obj in
+            guard let title = obj["title"] as? String, !title.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            let area = (obj["area"] as? String).flatMap { LifeArea(rawValue: $0) } ?? audience.domain.lifeArea
+            let person = (obj["person_or_room"] as? String) ?? conversation.title
+            let details = (obj["details"] as? String) ?? ""
+            return OpenLoopItem(
+                area: area,
+                personOrRoom: person,
+                entityKey: conversation.entityKey,
+                title: title,
+                details: details,
+                status: .open,
+                tags: [area.rawValue, conversation.platform.rawValue]
+            )
+        }
+
+        let solvedIds = (parsed["solved_loop_ids"] as? [String]) ?? []
+
+        let newMems: [MemoryItem] = ((parsed["new_memories"] as? [[String: Any]]) ?? []).compactMap { obj in
+            guard let title = obj["title"] as? String, let content = obj["content"] as? String, !title.isEmpty else { return nil }
+            let kind = (obj["kind"] as? String).flatMap { MemoryKind(rawValue: $0) } ?? .person
+            return MemoryItem(
+                kind: kind,
+                title: title,
+                content: content,
+                tags: [audience.domain.lifeArea.rawValue, conversation.platform.rawValue],
+                entityKey: conversation.entityKey,
+                domain: audience.domain,
+                importance: 4
+            )
+        }
+
+        return ExtractedSecondBrainUpdates(
+            newOpenLoops: newLoops,
+            solvedLoopIds: solvedIds,
+            newMemories: newMems,
+            providerId: target.providerId
+        )
+    }
+
     // MARK: - Provider Resolution & HTTP Calls
 
     private struct ResolvedEndpoint {

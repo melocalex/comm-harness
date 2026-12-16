@@ -322,6 +322,36 @@ public final class LocalHTTPBridge: @unchecked Sendable {
                 let summary = try await engine.importPortableVault(bundle)
                 return try jsonResponse(status: 200, payload: summary, origin: origin)
 
+            case ("POST", "/v1/brain/extract"):
+                struct ExtractPayload: Codable {
+                    let conversation: ConversationRef
+                    let window: [WindowMessage]
+                }
+                let p = try decoder.decode(ExtractPayload.self, from: req.body)
+                let updates = await engine.extractSecondBrainUpdates(conversation: p.conversation, window: p.window)
+                return try jsonResponse(status: 200, payload: updates, origin: origin)
+
+            case ("POST", "/v1/brain/apply"):
+                let updates = try decoder.decode(ExtractedSecondBrainUpdates.self, from: req.body)
+                let summary = try await engine.applyExtractedUpdates(updates)
+                return try jsonResponse(status: 200, payload: summary, origin: origin)
+
+            case ("POST", "/v1/sync/push"):
+                struct SyncOpt: Codable { let syncServerURL: String? }
+                let opt = try? decoder.decode(SyncOpt.self, from: req.body)
+                let res = try await engine.syncPush(serverURLOverride: opt?.syncServerURL)
+                return try jsonResponse(status: 200, payload: res, origin: origin)
+
+            case ("POST", "/v1/sync/pull"):
+                struct SyncOpt: Codable { let syncServerURL: String? }
+                let opt = try? decoder.decode(SyncOpt.self, from: req.body)
+                let res = try await engine.syncPull(serverURLOverride: opt?.syncServerURL)
+                return try jsonResponse(status: 200, payload: res, origin: origin)
+
+            case ("GET", "/v1/pairing"):
+                let payload = await engine.pairingPayload()
+                return try jsonResponse(status: 200, payload: payload, origin: origin)
+
             case ("GET", "/v1/telemetry/summary"):
                 let summary = await engine.telemetrySummary()
                 return try jsonResponse(status: 200, payload: summary, origin: origin)

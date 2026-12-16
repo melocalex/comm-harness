@@ -510,6 +510,93 @@ public actor HarnessEngine {
         return summary
     }
 
+    public func extractSecondBrainUpdates(
+        conversation: ConversationRef,
+        window: [WindowMessage]
+    ) async -> ExtractedSecondBrainUpdates {
+        let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)
+        let audience = resolver.resolve(conversation)
+        return await llm.extractSecondBrainUpdates(
+            conversation: conversation,
+            window: window,
+            audience: audience,
+            existingOpenLoops: vault.loadOpenLoops(),
+            config: config
+        )
+    }
+
+    public func applyExtractedUpdates(_ updates: ExtractedSecondBrainUpdates) throws -> VaultMergeSummary {
+        var addedLoops = 0
+        var updatedLoops = 0
+        var addedMems = 0
+
+        for loop in updates.newOpenLoops {
+            try vault.upsertOpenLoop(loop)
+            addedLoops += 1
+        }
+        if !updates.solvedLoopIds.isEmpty {
+            let existing = vault.loadOpenLoops()
+            for var loop in existing where updates.solvedLoopIds.contains(loop.id) {
+                loop.status = .solved
+                loop.resolutionNote = "Resolved in chat"
+                try vault.upsertOpenLoop(loop)
+                updatedLoops += 1
+            }
+        }
+        for mem in updates.newMemories {
+            try vault.upsertMemory(mem)
+            addedMems += 1
+        }
+
+        self.rag = SecondBrainRAG(vault: vault)
+        return VaultMergeSummary(
+            profilesAdded: 0, profilesUpdated: 0,
+            memoriesAdded: addedMems, memoriesUpdated: 0,
+            decisionsAdded: 0, decisionsUpdated: 0,
+            openLoopsAdded: addedLoops, openLoopsUpdated: updatedLoops
+        )
+    }
+
+    public func syncPush(serverURLOverride: String? = nil) async throws -> SyncStatusResult {
+        let url = serverURLOverride ?? config.syncServerURL
+        let bundle = vault.exportBundle()
+        return try await VaultSyncClient.push(
+            bundle: bundle,
+            syncServerURL: url,
+            vaultId: config.syncVaultId,
+            syncKeyBase64: config.syncKeyBase64,
+            authToken: config.syncAuthToken
+        )
+    }
+
+    public func syncPull(serverURLOverride: String? = nil) async throws -> SyncStatusResult {
+        let url = serverURLOverride ?? config.syncServerURL
+        let (bundle, version) = try await VaultSyncClient.pull(
+            syncServerURL: url,
+            vaultId: config.syncVaultId,
+            syncKeyBase64: config.syncKeyBase64,
+            authToken: config.syncAuthToken
+        )
+        let summary = try vault.importAndMerge(bundle)
+        self.rag = SecondBrainRAG(vault: vault)
+        return SyncStatusResult(ok: true, direction: "pull", version: version, mergeSummary: summary, message: "Pulled and merged encrypted vault.")
+    }
+
+    public func pairingPayload() -> PairingPayload {
+        // Persist generated sync key/vaultId on first access so Mac & Android always share them
+        try? configStore.saveConfig(config)
+        let host = Host.current().addresses.first(where: { $0.contains(".") && !$0.hasPrefix("127.") }) ?? "127.0.0.1"
+        return PairingPayload(
+            macBridgeURL: "http://\(host):\(config.bridgePort)",
+            bridgeToken: config.bridgeToken,
+            syncServerURL: config.syncServerURL,
+            syncVaultId: config.syncVaultId,
+            syncKeyBase64: config.syncKeyBase64,
+            syncAuthToken: config.syncAuthToken,
+            model: config.model
+        )
+    }
+
     private func severityFor(code: ReasonCode, audience: AudienceProfile) -> SeverityClass {
         switch code {
         case .slurGroup:

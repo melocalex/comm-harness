@@ -132,8 +132,18 @@
               </div>
 
               <div class="insp-block">
-                <div class="insp-title">Second Brain Recall</div>
+                <div class="insp-head">
+                  <span class="insp-title">Second Brain Recall</span>
+                  <button id="btnExtractBrain" class="btn-ghost" type="button">Extract from Chat</button>
+                </div>
                 <div id="inspMemories" class="list-stack muted text-sm">No matching notes yet.</div>
+                <div id="extractPreviewBox" class="item-card hidden">
+                  <div id="extractPreviewBody" class="text-xs"></div>
+                  <div class="row-actions" style="margin-top: 6px">
+                    <button id="btnApplyExtracted" class="btn btn-primary" type="button">Save to Vault</button>
+                    <button id="btnDismissExtracted" class="btn-ghost" type="button">Dismiss</button>
+                  </div>
+                </div>
               </div>
 
               <div id="inspOCRBlock" class="insp-block hidden">
@@ -294,6 +304,19 @@
                 <button id="btnPermScreen" class="btn" type="button">Open Screen Recording Settings</button>
                 <button id="btnTogglePanic" class="btn" type="button">Toggle Panic / Passthrough</button>
               </div>
+            </div>
+
+            <div class="panel-box">
+              <div class="insp-head">
+                <span class="insp-title">Multi-Device E2EE Sync &amp; Android Pairing</span>
+                <div class="row-actions">
+                  <button id="btnSyncPush" class="btn btn-primary" type="button">Push Encrypted Vault</button>
+                  <button id="btnSyncPull" class="btn" type="button">Pull &amp; Merge</button>
+                  <button id="btnCopyPairing" class="btn" type="button">Copy Android Pairing JSON</button>
+                </div>
+              </div>
+              <div id="syncStatusLine" class="muted text-xs">End-to-end encrypted (AES-256-GCM). Sync server never sees plaintext.</div>
+              <pre id="pairingPreview" class="code-textarea hidden" style="margin: 0; max-height: 120px; overflow: auto"></pre>
             </div>
 
             <div class="panel-box">

@@ -927,6 +927,35 @@ public struct LiveActiveStatus: Codable, Sendable {
     }
 }
 
+public struct ExtractedSecondBrainUpdates: Codable, Sendable, Equatable {
+    public var newOpenLoops: [OpenLoopItem]
+    public var solvedLoopIds: [String]
+    public var newMemories: [MemoryItem]
+    public var providerId: String
+
+    public init(
+        newOpenLoops: [OpenLoopItem] = [],
+        solvedLoopIds: [String] = [],
+        newMemories: [MemoryItem] = [],
+        providerId: String = "local"
+    ) {
+        self.newOpenLoops = newOpenLoops
+        self.solvedLoopIds = solvedLoopIds
+        self.newMemories = newMemories
+        self.providerId = providerId
+    }
+}
+
+public struct PairingPayload: Codable, Sendable {
+    public var macBridgeURL: String
+    public var bridgeToken: String
+    public var syncServerURL: String
+    public var syncVaultId: String
+    public var syncKeyBase64: String
+    public var syncAuthToken: String
+    public var model: String
+}
+
 // MARK: - Provider & App Config
 
 public enum LLMProviderKind: String, Codable, Sendable, CaseIterable {
@@ -954,6 +983,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var bridgePort: UInt16
     public var bridgeToken: String
     public var userLanguageHint: String
+    public var syncServerURL: String
+    public var syncVaultId: String
+    public var syncKeyBase64: String
+    public var syncAuthToken: String
 
     public init(
         provider: LLMProviderKind = .openRouter,
@@ -972,7 +1005,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
         vaultPath: String = AppConfig.defaultVaultPath,
         bridgePort: UInt16 = 48123,
         bridgeToken: String = AppConfig.generateToken(),
-        userLanguageHint: String = "pt-BR, en, es"
+        userLanguageHint: String = "pt-BR, en, es",
+        syncServerURL: String = "http://127.0.0.1:48200",
+        syncVaultId: String = AppConfig.generateToken(),
+        syncKeyBase64: String = VaultSyncClient.generateSyncKeyBase64(),
+        syncAuthToken: String = AppConfig.generateToken()
     ) {
         self.provider = provider
         self.apiKey = apiKey
@@ -991,6 +1028,36 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.bridgePort = bridgePort
         self.bridgeToken = bridgeToken
         self.userLanguageHint = userLanguageHint
+        self.syncServerURL = syncServerURL
+        self.syncVaultId = syncVaultId
+        self.syncKeyBase64 = syncKeyBase64
+        self.syncAuthToken = syncAuthToken
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppConfig()
+        self.provider = try c.decodeIfPresent(LLMProviderKind.self, forKey: .provider) ?? d.provider
+        self.apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? d.apiKey
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? d.model
+        self.baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? d.baseURL
+        self.localFallbackURL = try c.decodeIfPresent(String.self, forKey: .localFallbackURL) ?? d.localFallbackURL
+        self.localFallbackModel = try c.decodeIfPresent(String.self, forKey: .localFallbackModel) ?? d.localFallbackModel
+        self.stealthMode = try c.decodeIfPresent(Bool.self, forKey: .stealthMode) ?? d.stealthMode
+        self.burstEnabled = try c.decodeIfPresent(Bool.self, forKey: .burstEnabled) ?? d.burstEnabled
+        self.decisionHelperEnabled = try c.decodeIfPresent(Bool.self, forKey: .decisionHelperEnabled) ?? d.decisionHelperEnabled
+        self.workPrivacyBand = try c.decodeIfPresent(PrivacyBand.self, forKey: .workPrivacyBand) ?? d.workPrivacyBand
+        self.quietHoursStart = try c.decodeIfPresent(Int.self, forKey: .quietHoursStart) ?? d.quietHoursStart
+        self.quietHoursEnd = try c.decodeIfPresent(Int.self, forKey: .quietHoursEnd) ?? d.quietHoursEnd
+        self.hardBlocklist = try c.decodeIfPresent([String].self, forKey: .hardBlocklist) ?? d.hardBlocklist
+        self.vaultPath = try c.decodeIfPresent(String.self, forKey: .vaultPath) ?? d.vaultPath
+        self.bridgePort = try c.decodeIfPresent(UInt16.self, forKey: .bridgePort) ?? d.bridgePort
+        self.bridgeToken = try c.decodeIfPresent(String.self, forKey: .bridgeToken) ?? d.bridgeToken
+        self.userLanguageHint = try c.decodeIfPresent(String.self, forKey: .userLanguageHint) ?? d.userLanguageHint
+        self.syncServerURL = try c.decodeIfPresent(String.self, forKey: .syncServerURL) ?? d.syncServerURL
+        self.syncVaultId = try c.decodeIfPresent(String.self, forKey: .syncVaultId) ?? d.syncVaultId
+        self.syncKeyBase64 = try c.decodeIfPresent(String.self, forKey: .syncKeyBase64) ?? d.syncKeyBase64
+        self.syncAuthToken = try c.decodeIfPresent(String.self, forKey: .syncAuthToken) ?? d.syncAuthToken
     }
 
     public static var defaultVaultPath: String {

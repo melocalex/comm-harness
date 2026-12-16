@@ -563,6 +563,12 @@ async function triggerWaitOrSilence() {
   appState.messages.push({ who: "system", text: "You chose to wait / pause instead of replying impulsively." });
   renderThread();
 
+  await window.harness.scheduleWaitTimer({
+    roomTitle: appState.scenario.room,
+    minutes: 30,
+    draftText: draft || appState.lastBrief?.suggestedReply || "",
+  });
+
   await window.harness.call("/v1/decisions", "POST", {
     title: `Waited in ${appState.scenario.room}`,
     situation: draft || appState.scenario.room,
@@ -632,6 +638,52 @@ $("btnSaveInstr").addEventListener("click", async () => {
     importance: 5,
   });
   showToast("Saved instruction to portable Second Brain.");
+});
+
+// Auto-Extract Open Loops, Solved items & Person memories from active chat
+let pendingExtractedUpdates = null;
+
+$("btnExtractBrain").addEventListener("click", async () => {
+  const windowMsgs = appState.messages.filter((m) => m.who !== "system");
+  if (!windowMsgs.length) return;
+  showToast("Extracting people, open loops & solved items…");
+  const res = await window.harness.call("/v1/brain/extract", "POST", {
+    conversation: currentConvRef(),
+    window: windowMsgs,
+  });
+  if (!res.ok || !res.data) {
+    showToast("Extraction failed.");
+    return;
+  }
+  pendingExtractedUpdates = res.data;
+  const loops = res.data.newOpenLoops || [];
+  const solved = res.data.solvedLoopIds || [];
+  const mems = res.data.newMemories || [];
+  if (!loops.length && !solved.length && !mems.length) {
+    showToast("No new tasks or memories found in this thread.");
+    return;
+  }
+  const lines = [];
+  for (const l of loops) lines.push(`+ TODO [${l.area}] ${l.personOrRoom}: ${l.title}`);
+  for (const id of solved) lines.push(`✓ SOLVED loop: ${id}`);
+  for (const m of mems) lines.push(`+ NOTE [${m.kind}] ${m.title}: ${m.content}`);
+  $("extractPreviewBody").innerHTML = lines.map((x) => `<div>${escapeHtml(x)}</div>`).join("");
+  $("extractPreviewBox").classList.remove("hidden");
+});
+
+$("btnApplyExtracted").addEventListener("click", async () => {
+  if (!pendingExtractedUpdates) return;
+  const res = await window.harness.call("/v1/brain/apply", "POST", pendingExtractedUpdates);
+  $("extractPreviewBox").classList.add("hidden");
+  pendingExtractedUpdates = null;
+  if (res.ok && res.data) {
+    showToast(`Saved +${res.data.openLoopsAdded} todos, ${res.data.openLoopsUpdated} solved, +${res.data.memoriesAdded} notes.`);
+  }
+});
+
+$("btnDismissExtracted").addEventListener("click", () => {
+  pendingExtractedUpdates = null;
+  $("extractPreviewBox").classList.add("hidden");
 });
 
 // MARK: - Live Screen Vision OCR
@@ -989,6 +1041,35 @@ $("btnTogglePanic").addEventListener("click", async () => {
   await window.harness.call("/v1/mode", "POST", { panicMode: appState.panicMode });
   await loadSettings();
   showToast(appState.panicMode ? "Panic ON (Passthrough All)" : "Harness armed");
+});
+
+$("btnSyncPush").addEventListener("click", async () => {
+  $("syncStatusLine").textContent = "Encrypting (AES-256-GCM) and pushing…";
+  const res = await window.harness.call("/v1/sync/push", "POST", {});
+  $("syncStatusLine").textContent = res.ok && res.data
+    ? `Pushed encrypted vault v${res.data.version}.`
+    : `Sync push failed: ${res.data?.error || "Start sync-server or set syncServerURL"}`;
+});
+
+$("btnSyncPull").addEventListener("click", async () => {
+  $("syncStatusLine").textContent = "Pulling and decrypting…";
+  const res = await window.harness.call("/v1/sync/pull", "POST", {});
+  $("syncStatusLine").textContent = res.ok && res.data
+    ? `Pulled & merged v${res.data.version} (+${res.data.mergeSummary?.openLoopsAdded || 0} loops, +${res.data.mergeSummary?.memoriesAdded || 0} notes).`
+    : `Sync pull failed: ${res.data?.error || "No remote vault yet"}`;
+});
+
+$("btnCopyPairing").addEventListener("click", async () => {
+  const res = await window.harness.call("/v1/pairing");
+  if (!res.ok || !res.data) {
+    showToast("Could not fetch pairing payload.");
+    return;
+  }
+  const text = JSON.stringify(res.data, null, 2);
+  $("pairingPreview").textContent = text;
+  $("pairingPreview").classList.remove("hidden");
+  await navigator.clipboard.writeText(text);
+  showToast("Copied Android pairing JSON to clipboard.");
 });
 
 function escapeHtml(s) {

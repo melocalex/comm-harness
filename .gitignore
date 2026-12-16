@@ -32,6 +32,12 @@ extension/dist/
 *.zip
 *.crx
 
+# Android build artifacts & local SDK config
+.gradle/
+local.properties
+*.apk
+*.aab
+
 # macOS clutter
 .DS_Store
 ._*

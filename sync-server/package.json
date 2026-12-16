@@ -1,0 +1,11 @@
+{
+  "name": "comm-harness-sync-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Blind end-to-end encrypted (AES-256-GCM) vault sync relay for Comm Harness (Mac + Android + Linux)",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  }
+}

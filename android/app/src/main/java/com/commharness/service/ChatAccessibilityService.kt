@@ -1,6 +1,8 @@
 package com.commharness.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -8,6 +10,8 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -15,10 +19,17 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import com.commharness.core.ConversationRef
+import com.commharness.core.DecisionRecord
 import com.commharness.core.HarnessApiClient
+import com.commharness.core.PortableVaultStore
 import com.commharness.core.ProactiveRoomBrief
 import com.commharness.core.WindowMessage
+import java.io.File
+import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,14 +49,18 @@ class ChatAccessibilityService : AccessibilityService() {
     private var detailBox: LinearLayout? = null
     private var summaryView: TextView? = null
     private var replyView: TextView? = null
+    private var waitBtn: Button? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var lastRoomKey: String = ""
     private var currentBrief: ProactiveRoomBrief? = null
+    private var currentStealth: Boolean = true
     private var expanded: Boolean = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        ensureNotificationChannel()
         attachStealthPill()
     }
 
@@ -73,7 +88,10 @@ class ChatAccessibilityService : AccessibilityService() {
         val prefs = getSharedPreferences("comm_harness_prefs", Context.MODE_PRIVATE)
         val macUrl = prefs.getString("mac_bridge_url", "") ?: ""
         val token = prefs.getString("bridge_token", "") ?: ""
+        val geminiKey = prefs.getString("gemini_api_key", "") ?: ""
         val stealth = prefs.getBoolean("stealth_mode", true)
+        currentStealth = stealth
+        val voiceGuide = PortableVaultStore(File(filesDir, "comm-harness-vault")).loadVoiceMarkdown()
 
         val conv = ConversationRef(
             platform = platform,
@@ -85,7 +103,12 @@ class ChatAccessibilityService : AccessibilityService() {
         )
 
         scope.launch {
-            val client = HarnessApiClient(macUrl, token)
+            val client = HarnessApiClient(
+                macBridgeBaseUrl = macUrl,
+                bridgeToken = token,
+                directGeminiApiKey = geminiKey,
+                voiceGuide = voiceGuide,
+            )
             val brief = client.fetchProactiveBrief(conv, recentMsgs)
             currentBrief = brief
             updatePillUI(brief, stealth)
@@ -170,8 +193,15 @@ class ChatAccessibilityService : AccessibilityService() {
             textSize = 11f
             setOnClickListener { insertReplyIntoActiveComposer(currentBrief?.buyTimeReply) }
         }
+        val waitActionBtn = Button(this).apply {
+            text = "Wait 15m"
+            textSize = 11f
+            setOnClickListener { scheduleWaitReminder() }
+        }
+        waitBtn = waitActionBtn
         btnRow.addView(insertBtn)
         btnRow.addView(copyBtn)
+        btnRow.addView(waitActionBtn)
 
         details.addView(summaryView)
         details.addView(replyView)
@@ -199,6 +229,56 @@ class ChatAccessibilityService : AccessibilityService() {
         pillLabel?.text = if (stealth) "· ${brief.stealthWaitLabel}" else "● ${brief.waitLabel} · ${brief.roomMood}"
         summaryView?.text = if (stealth) "Suggested phrasing ready" else brief.summary
         replyView?.text = brief.suggestedReply
+        val mins = if (brief.recommendedWaitMinutes > 0) brief.recommendedWaitMinutes else 15
+        waitBtn?.text = if (mins >= 60) "Wait ${mins / 60}h" else "Wait ${mins}m"
+    }
+
+    private fun ensureNotificationChannel() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            "wait_reminders",
+            "Wait Timer Reminders",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        )
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun scheduleWaitReminder() {
+        val brief = currentBrief ?: return
+        val mins = if (brief.recommendedWaitMinutes > 0) brief.recommendedWaitMinutes else 15
+        val nowIso = Instant.now().toString()
+        val vault = PortableVaultStore(File(filesDir, "comm-harness-vault"))
+        vault.appendDecision(
+            DecisionRecord(
+                id = UUID.randomUUID().toString(),
+                title = "Wait ${mins}m — ${brief.roomTitle}",
+                situation = brief.summary,
+                choice = "wait",
+                status = "waiting",
+                reasoning = "Deferred from Android stealth pill.",
+                createdAt = nowIso,
+                updatedAt = nowIso,
+            )
+        )
+        expanded = false
+        detailBox?.visibility = LinearLayout.GONE
+        val toastText = if (currentStealth) "Timer set (${mins}m)" else "Wait reminder set for ${mins}m"
+        Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+
+        val roomTitle = brief.roomTitle
+        val stealth = currentStealth
+        mainHandler.postDelayed({
+            runCatching {
+                val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                val notif = NotificationCompat.Builder(this, "wait_reminders")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(if (stealth) "Reminder" else "Ready to reply: $roomTitle")
+                    .setContentText(if (stealth) "Check saved note" else "Wait window (${mins}m) finished. Review calmly before replying.")
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(roomTitle.hashCode(), notif)
+            }
+        }, mins * 60_000L)
     }
 
     /** Replaces editable input text safely — NEVER clicks Send. Falls back to clipboard copy. */

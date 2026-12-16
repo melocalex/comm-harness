@@ -261,7 +261,7 @@ final class CommHarnessCoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = ConfigStore(configDirectory: dir.appendingPathComponent("cfg"))
-        var cfg = AppConfig(provider: .ollama, apiKey: "", localFallbackURL: "", vaultPath: dir.appendingPathComponent("vault").path)
+        let cfg = AppConfig(provider: .ollama, apiKey: "", localFallbackURL: "", vaultPath: dir.appendingPathComponent("vault").path)
         try store.saveConfig(cfg)
         let engine = HarnessEngine(configStore: store)
 
@@ -277,5 +277,46 @@ final class CommHarnessCoreTests: XCTestCase {
         XCTAssertGreaterThan(brief.recommendedWaitMinutes, 0)
         XCTAssertTrue(brief.signalCodes.contains(.decisionPressure))
         XCTAssertTrue(brief.suggestedReply.lowercased().contains("calma"))
+    }
+
+    func testVaultSyncClientAESGCMRoundTripAndTamperRejection() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let vault = SecondBrainVault(vaultPath: dir.appendingPathComponent("vault").path)
+        try vault.upsertMemory(MemoryItem(
+            kind: .context,
+            title: "Project Alpha deadline",
+            content: "Target date is Friday 18:00 BRT.",
+            tags: ["work", "alpha"]
+        ))
+        try vault.upsertOpenLoop(OpenLoopItem(
+            area: .love,
+            personOrRoom: "Partner",
+            title: "Book weekend dinner",
+            details: "Confirm quiet spot",
+            status: .open
+        ))
+
+        let bundle = vault.exportBundle()
+        let keyB64 = VaultSyncClient.generateSyncKeyBase64()
+        let envelope = try VaultSyncClient.encryptBundle(bundle, vaultId: "test-vault", version: 1, keyBase64: keyB64)
+
+        XCTAssertFalse(envelope.ciphertextB64.contains("Project Alpha"))
+        XCTAssertFalse(envelope.ciphertextB64.contains("Book weekend dinner"))
+
+        let decrypted = try VaultSyncClient.decryptBundle(envelope, keyBase64: keyB64)
+        XCTAssertEqual(decrypted.memories.count, bundle.memories.count)
+        XCTAssertEqual(decrypted.openLoops.count, bundle.openLoops.count)
+        XCTAssertEqual(decrypted.openLoops.first?.title, "Book weekend dinner")
+
+        // Tampered tag must fail AES-GCM authentication
+        var tampered = envelope
+        tampered.tagB64 = Data(repeating: 0, count: 16).base64EncodedString()
+        XCTAssertThrowsError(try VaultSyncClient.decryptBundle(tampered, keyBase64: keyB64))
+
+        // Wrong key must fail decryption
+        let wrongKey = VaultSyncClient.generateSyncKeyBase64()
+        XCTAssertThrowsError(try VaultSyncClient.decryptBundle(envelope, keyBase64: wrongKey))
     }
 }
