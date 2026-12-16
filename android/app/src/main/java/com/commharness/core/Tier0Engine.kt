@@ -32,7 +32,14 @@ object Tier0Engine {
     fun isDirectInsult(draft: String): Boolean {
         val raw = draft.lines().filterNot { it.trimStart().startsWith(">") }.joinToString("\n")
         val collapsed = collapseElongations(raw)
-        return insultPatterns.any { it.containsMatchIn(raw) || it.containsMatchIn(collapsed) }
+        val normalized = buildString {
+            for (ch in collapsed) {
+                val index = "01345@$".indexOf(ch)
+                append(if (index < 0) ch else "oieasas"[index])
+            }
+        }
+        if (Regex("\\b(?:retaraded|pedophile bullshit|fuk\\s+u|u\\s+dum|idiot)\\b", RegexOption.IGNORE_CASE).containsMatchIn(normalized)) return true
+        return insultPatterns.any { it.containsMatchIn(raw) || it.containsMatchIn(collapsed) || it.containsMatchIn(normalized) }
     }
 
     fun normalize(input: String): String =

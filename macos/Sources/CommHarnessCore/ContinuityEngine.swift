@@ -249,10 +249,12 @@ public enum ContinuityEngine {
         if lower.contains("maybe ") || lower.contains("talvez") || lower.contains("if we ") || lower.contains("se a gente") {
             return .conditionalOffer
         }
+        if lower.contains("?") { return .request }
+        if lower.range(of: #"\b(nao vou|nao faco|nao entrego|i won.t|i will not|no puedo)\b"#, options: .regularExpression) != nil { return .refusal }
+        if lower.range(of: #"\b(faco (isso )?(hoje|amanha)|entrego (isso )?(hoje|amanha)|vou checar e te falo|i[’\x27]ll (do it|deliver) (today|tomorrow)|lo entrego (hoy|manana))\b"#, options: .regularExpression) != nil { return .commitment }
         if lower.contains("pode deixar comigo") || lower.contains("te confirmo ate") || lower.contains("i'll ship") || lower.contains("entrego sexta") {
             return .commitment
         }
-        if lower.contains("?") { return .request }
         return .proposal
     }
 

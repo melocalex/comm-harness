@@ -39,6 +39,9 @@ async function fetchLocalBridge(path, method = "GET", body = null) {
   }
 
   const cfg = await getBridgeConfig();
+  if (path === "/v1/evaluate" && (!cfg.bridgeToken || cfg.panicMode)) {
+    return { ok: false, status: 403, error: "Pair and enable CGuard first" };
+  }
   if (!isSafeLocalBridgeUrl(cfg.bridgeUrl)) {
     return { ok: false, status: 400, error: "Blocked non-local bridge URL" };
   }
@@ -53,6 +56,7 @@ async function fetchLocalBridge(path, method = "GET", body = null) {
     }
     const res = await fetch(`${cfg.bridgeUrl}${path}`, {
       method: normalizedMethod,
+      redirect: "error",
       headers,
       body: body != null && normalizedMethod === "POST" ? JSON.stringify(body) : undefined,
       signal: controller.signal,

@@ -42,7 +42,10 @@ public final class Tier0Engine: @unchecked Sendable {
         let lines = draft.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix(">") }
         let raw = lines.joined(separator: "\n")
         let collapsed = collapseElongations(raw)
-        for text in [raw, collapsed] {
+        let substitutions: [Character: Character] = ["0":"o","1":"i","3":"e","4":"a","5":"s","@":"a","$":"s"]
+        let normalized = String(collapsed.map { substitutions[$0] ?? $0 })
+        if normalized.range(of: #"(?i)\b(?:fuk\s+u|u\s+dum|idiot)\b"#, options: .regularExpression) != nil { return true }
+        for text in [raw, collapsed, normalized] {
             for pat in directInsultPatterns {
                 if text.range(of: pat, options: .regularExpression) != nil {
                     return true
@@ -334,6 +337,11 @@ public final class Tier0Engine: @unchecked Sendable {
     }
 
     private func detectPrematureCommitment(in draft: String) -> Bool {
+        switch ContinuityEngine.classifyCommitmentCandidate(text: draft) {
+        case .refusal, .conditionalOffer, .request: return false
+        case .commitment: return true
+        default: break
+        }
         let commitPhrases = [
             // PT-BR
             "pode deixar que eu faço", "pode deixar que faco", "fechado, entrego", "eu garanto",

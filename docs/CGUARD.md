@@ -4,6 +4,21 @@
 
 This guide distinguishes current behavior from the intended experience. The older specifications describe ambitions. They are not evidence that a send will be stopped.
 
+## Stealth and verification
+
+See the [functional and privacy audit](AUDITORIA_STEALTH.md) for verified behavior, open risks and release checks. Stealth hides details in CGuard. Your chat and drafts remain visible in the original app. It does not disable providers. Use the dashboard switch or Shift–Command–H on Mac, and the extension popup or Alt–Shift–H in a supported tab. Check each surface separately. Turn off Stealth in private to use Memory or the web question navigator.
+
+## Testing the local preview
+
+- In the Mac dashboard, check **Integrations**. Accessibility trust and a running keyboard monitor are separate checks. A last visible room can remain on Today when the dashboard has focus. It does not prove that Return, clicking Send or replacement works in that room.
+- In **Memory**, choose the export format, account, work or personal scope, and your own identity. Supply a stable room ID for a single Slack JSON or WhatsApp TXT. Use **Preview export** to inspect examples attributed to you. Cancel if attribution looks wrong. Saving includes incoming messages. The archive and key are both local under `~/.local/share/cguard-history`. Anyone with access to both can read the archive.
+- Use **List saved conversations** to find the exact conversation ID and audience, then enter a question and use **Find my examples**. Pin or exclude examples, or delete the conversation. These examples are for manual review. They do not automatically flow into live model requests.
+- In the browser popup, edit names and handles. These aliases apply across sites and are hints, not verified account IDs. Keep Mac review off for local-only browser rules. Enabling it may transmit drafts through a paired Mac to its configured provider. If the provider is unavailable, only local rules apply.
+- Focus an empty supported web composer. **Compose** offers starters. Questions use up to 60 loaded text elements, prioritized by apparent relevance. Check **Source** before using a reply. **Later** reorders the list. **Done** lasts while the same source node is loaded. Neither schedules a message. Verify the thread manually. A response goal replaces the entire editable draft only after you choose **Replace draft**.
+- For a held native send, wait for review and explicitly send again if appropriate. An expired timer does not replay a key. Never test send interception with a message that would cause harm if delivered.
+
+Run `swift test --package-path macos` from the repository root and `npm run verify` inside `extension`. The browser suites use controlled pages. Live application changes can still break selectors or Accessibility behavior. The Android keyboard only controls its own send paths.
+
 ## What happens with Raven?
 
 Imagine opening your Slack DM with Raven in CDX Pay. Slack shows an APP badge. Raven has been joking with you and asking for a PR link. You type three lines in one unsent draft.

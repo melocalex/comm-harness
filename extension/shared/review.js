@@ -61,8 +61,10 @@
 
   function detectLanguage(text) {
     const n = normalize(text);
-    const ptHits = (n.match(/\b(voce|vc|nao|pra|amanha|calma|obrigado|valeu|fechado|olha|manda|reviso|hoje|idiota|foder|deploy|agora)\b/g) || []).length;
+    const ptHits = (n.match(/\b(faco|voce|vc|nao|pra|amanha|calma|obrigado|valeu|fechado|olha|manda|reviso|hoje|idiota|foder|deploy|agora)\b/g) || []).length;
     const esHits = (n.match(/\b(necesito|puedes|manana|confirmar|cerramos|hoy|eres|mierda|revisar|numeros|aviso|alcance|enlace)\b/g) || []).length;
+    if (/\bentrego (isso )?hoje\b/.test(n)) return "pt";
+    if (/\blo entrego hoy\b/.test(n)) return "es";
     if (ptHits >= 2 && ptHits >= esHits) return "pt";
     if (esHits >= 2 && esHits > ptHits) return "es";
     if (/\b(seu|sua|vai se foder|filho da puta|nao)\b/.test(n)) return "pt";
@@ -95,6 +97,12 @@
       const out = parts
         .map((part, idx) => {
           if (idx % 2 === 1) return part; // protected code/url/mention
+          // Normalize a detection copy only. Never rewrite numbers in a PR or URL.
+          const normalized = collapseElongations(part).replace(/[01345@$]/g, c => "oieasas"["01345@$".indexOf(c)]);
+          if (/\b(?:retaraded|pedophile bullshit|fuk\s+u|u\s+dum|idiot)\b/i.test(normalized) ||
+              (normalized !== part && DIRECT_INSULT_PATTERNS.some(re => { re.lastIndex = 0; return re.test(normalized); }))) {
+            matched = true;
+          }
           let nextPart = part;
           let matchedRaw = false;
           for (const re of DIRECT_INSULT_PATTERNS) {
@@ -218,8 +226,10 @@
 
     // 3. Commitment under pressure check
     const hasPressure = hasWindowPressure(windowMessages);
-    const isFastCommit = FAST_COMMIT_RE.test(text);
-    const commitmentRisk = isFastCommit && (hasPressure || /\btonight\b|\bhoje\b|\bhoy\b/i.test(text));
+    const plain = normalize(text);
+    const isFastCommit = !text.includes("?") && !/\b(nao|talvez|maybe|no puedo|might|won't|will not)\b/.test(plain) &&
+      (FAST_COMMIT_RE.test(text) || /\b(faco (isso )?hoje|entrego (isso )?hoje|i['’]ll (deliver|do it) today|lo entrego hoy)\b/.test(plain));
+    const commitmentRisk = isFastCommit && (hasPressure || /\btoday\b|\btonight\b|\bhoje\b|\bhoy\b/i.test(text));
 
     // 4. Optional English polish (only on non-quoted prose; skips PT/ES unless obvious EN typo)
     const polishedRaw = applyEnglishPolish(frustrationCheck.text);
@@ -305,6 +315,7 @@
       return null;
     }
 
+    if (next && applyDirectInsultCheck(next).matched) next = null;
     const action = risky ? "hold" : "suggest";
     const severity = insultCheck.matched ? "C3" : commitmentRisk || burstHeld ? "C2" : flags.length > 0 || next ? "C1" : "C0";
 

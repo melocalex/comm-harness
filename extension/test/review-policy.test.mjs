@@ -54,6 +54,13 @@ test("policy-v1.json versioned fixtures pass all Raven, trilingual, quote, and c
   }
 });
 
+test("deadline commitments preserve questions and refusals", () => {
+  for (const draft of ["beleza faço isso hoje ainda", "I'll deliver today", "lo entrego hoy"])
+    assert.equal(reviewMod.review(draft, {nowHour:14})?.risky, true, draft);
+  for (const draft of ["não faço isso hoje", "talvez entrego hoje", "entrego hoje?"])
+    assert.ok(!reviewMod.review(draft, {nowHour:14})?.risky, draft);
+});
+
 test("deterministic local rule latency p95 stays well below 50ms budget", () => {
   const times = [];
   for (let i = 0; i < 100; i++) {
@@ -66,4 +73,11 @@ test("deterministic local rule latency p95 stays well below 50ms budget", () => 
   times.sort((a, b) => a - b);
   const p95 = times[Math.floor(times.length * 0.95)];
   assert.ok(p95 < 50, `Expected p95 < 50ms, measured ${p95.toFixed(3)}ms`);
+});
+
+test("cross-platform direct insults", () => {
+  const cases = JSON.parse(fs.readFileSync(path.join(__dirname,"fixtures/direct-insults.json"),"utf8"));
+  for (const [draft, expected] of Object.entries(cases)) {
+    assert.equal(Boolean(reviewMod.review(draft, {nowHour:14})?.risky), expected, draft);
+  }
 });

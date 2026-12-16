@@ -49,12 +49,19 @@ public final class KeyGate: @unchecked Sendable {
         var pid: pid_t = 0
         guard AXUIElementGetPid(hit, &pid) == .success,
               NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.tinyspeck.slackmacgap" else { return false }
-        AXUIElementSetMessagingTimeout(hit, 0.025)
+        var button = hit
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(hit, kAXRoleAttribute as CFString, &value) == .success,
-              value as? String == "AXButton" else { return false }
+        for depth in 0...2 {
+            AXUIElementSetMessagingTimeout(button, 0.015)
+            guard AXUIElementCopyAttributeValue(button, kAXRoleAttribute as CFString, &value) == .success else { return false }
+            if value as? String == "AXButton" { break }
+            guard depth < 2,
+                  AXUIElementCopyAttributeValue(button, kAXParentAttribute as CFString, &value) == .success,
+                  let parent = value, CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+            button = parent as! AXUIElement
+        }
         for key in [kAXDescriptionAttribute, kAXTitleAttribute] {
-            if AXUIElementCopyAttributeValue(hit, key as CFString, &value) == .success,
+            if AXUIElementCopyAttributeValue(button, key as CFString, &value) == .success,
                let label = value as? String,
                ["send", "send now", "send message", "enviar", "enviar agora", "enviar mensagem"].contains(
                 label.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " ?"))) { return true }
@@ -193,6 +200,7 @@ public final class KeyGate: @unchecked Sendable {
 
         // Global Office Stealth Toggle: Cmd+Shift+H (keyCode 4)
         if keyCode == 4 && flags.contains([.maskCommand, .maskShift]) && !flags.contains(.maskAlternate) {
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
             let cb = onToggleStealth
             DispatchQueue.main.async { cb?() }
             return nil

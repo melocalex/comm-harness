@@ -69,6 +69,7 @@ try {
   </body></html>`;
 
   await context.route("https://app.slack.com/**", (r) => r.fulfill({ contentType: "text/html", body: slackGroupHtml }));
+  await sw.evaluate(() => chrome.storage.local.set({stealthMode:false}));
   const slackPage = await context.newPage();
   await slackPage.goto("https://app.slack.com/client/T_SYNTH/C_LAUNCH");
   await slackPage.locator("#slackEd").click();
@@ -77,6 +78,9 @@ try {
   assert.equal(qLabel, "3 for you · 4 open", "Must surface 3 for Alex and 4 total (ignoring duplicate quote)");
   await slackPage.locator("#cguard-qbar").evaluate((h) => h.shadowRoot.querySelector('[data-act="open-questions"]').click());
   await slackPage.screenshot({ path: path.join(screenshotsDir, "m3-slack-questions.png") });
+  assert.equal(await slackPage.locator("#cguard-qbar [data-qact=source]").count(), 4);
+  await slackPage.locator("#cguard-qbar [data-qact=done]").last().click();
+  assert.equal(await slackPage.locator("#cguard-qbar [data-qact=source]").count(), 3);
   // Click Draft from context on Ana's ship question -> incorporates Mei's correction, leaves unsent!
   await slackPage.locator("#cguard-qbar").evaluate((h) => h.shadowRoot.querySelectorAll('[data-qact="draft"]')[1].click());
   const drafted = (await slackPage.locator("#slackEd").innerText()).trim();

@@ -20,6 +20,8 @@ public final class AppViewModel: ObservableObject {
     @Published public var accessibilityGranted: Bool = false
     @Published public var screenRecordingGranted: Bool = false
     @Published public var lastScreenOCR: ScreenOCRResult?
+    @Published var keyGateAvailable = false
+    @Published var composerFocused = false
     @Published public var activeSnapshot: AXSnapshot?
     @Published public var activeDecision: EvaluationDecision?
     @Published public var activeBrief: ProactiveRoomBrief?

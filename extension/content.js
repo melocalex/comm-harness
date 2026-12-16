@@ -57,8 +57,9 @@
 
   // Non-interfering shortcuts: Alt+Shift+H (toggle Office Mode), Alt+1..7 (tag room on local bridge)
   document.addEventListener("keydown", (e) => {
-    if (e.altKey && e.shiftKey && (e.key === "H" || e.key === "h")) {
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyH" || e.key === "H" || e.key === "h")) {
       e.preventDefault();
+      if (e.repeat || e.isComposing) return;
       try {
         chrome.storage.local.get(["stealthMode"], (res) => {
           const next = !(res.stealthMode !== undefined ? res.stealthMode : true);

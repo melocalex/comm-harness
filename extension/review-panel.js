@@ -21,9 +21,15 @@
 
   // Single authoritative state owner for active panel + per-composer state machine
   let current = null; // { el, host, root, id, targetSig, result, blocked, until, titleEl, badgeEl, overrideBtn }
+  // Ephemeral UI choices stay with the exact composer and loaded source node.
+  const questionChoices = new WeakMap();
+  const replyPreferences = new WeakMap();
   let questionHost = null; // Compact question-navigation / quick-reply anchor when composer is empty
   let paused = false;
-  let stealthMode = false;
+  let bridgeReview = false;
+  let reviewEpoch = 0;
+  let selfAliases = "Alex, @alex";
+  let stealthMode = true;
   let positionTimer = null;
   let lastCheckAt = null;
   const composerStates = new WeakMap(); // el -> { state, revision, override: { id, expires } | null }
@@ -32,26 +38,35 @@
   // Safe storage sync (works both in real MV3 extension and isolated fixture tests)
   try {
     if (chrome?.storage?.local?.get) {
-      chrome.storage.local.get(["panicMode", "stealthMode"], (data = {}) => {
+      chrome.storage.local.get(["panicMode", "stealthMode", "bridgeReview", "selfAliases"], (data = {}) => {
+        selfAliases = data.selfAliases ?? selfAliases;
+        bridgeReview = Boolean(data.bridgeReview);
         paused = Boolean(data.panicMode);
-        stealthMode = Boolean(data.stealthMode);
-        if (paused) closePanel();
+        stealthMode = data.stealthMode !== false;
+        if (paused) { closePanel(); closeQuestionBar(); }
       });
     }
     if (chrome?.storage?.onChanged?.addListener) {
       chrome.storage.onChanged.addListener((changes) => {
+        if (changes.selfAliases) {
+          selfAliases = changes.selfAliases.newValue ?? "Alex, @alex";
+          closeQuestionBar();
+        }
+        if (changes.bridgeReview || changes.panicMode) reviewEpoch++;
+        if (changes.bridgeReview) bridgeReview = !!changes.bridgeReview.newValue;
         if (changes.panicMode) {
           paused = Boolean(changes.panicMode.newValue);
-          if (paused) closePanel();
+          if (paused) { closePanel(); closeQuestionBar(); }
         }
         if (changes.stealthMode) {
-          stealthMode = Boolean(changes.stealthMode.newValue);
+          stealthMode = changes.stealthMode.newValue !== false;
+          closeQuestionBar();
           if (current && current.el && current.el.isConnected) {
             const el = current.el;
             const res = current.result;
             const blk = current.blocked;
             closePanel();
-            showPanel(el, res, blk);
+            if (!paused && (!stealthMode || res.risky)) showPanel(el, res, blk);
           }
         }
       });
@@ -60,6 +75,9 @@
 
   function isExcludedEditor(el) {
     if (!el) return true;
+    if (el.closest('[type=password], [type=search], [autocomplete=one-time-code], [autocomplete=current-password], [autocomplete=new-password], [role=searchbox]')) return true;
+    const purpose = ["aria-label","data-placeholder","placeholder","name"].map(a => el.getAttribute(a)).join(" ");
+    if (/\b(password|senha|otp|pin|verification code|código de verificação)\b/i.test(purpose)) return true;
     if (el.closest('[role="search"], [data-qa="top_nav_search"], .c-search_input')) return true;
     const aria = (el.getAttribute("aria-label") || "").toLowerCase();
     if (/^(search|pesquisar|buscar)\b/.test(aria)) return true;
@@ -149,7 +167,7 @@
       audienceLabel = roomTitle;
     }
 
-    const roomId = `${hostName}:${location.pathname}:${scopeTag}:${roomTitle}:${recipients}`;
+    const roomId = `${hostName}:${location.pathname}:${location.hash}:${scopeTag}:${roomTitle}:${recipients}`;
     return { roomTitle, isThread, isApp, recipients, scopeTag, audienceLabel, roomId };
   }
 
@@ -200,7 +218,7 @@
 
   function recentSentCountForRoom(roomId) {
     const now = Date.now();
-    const list = (sentTimestampsByRoom.get(roomId) || []).filter((ts) => now - ts <= 45_000);
+    const list = (sentTimestampsByRoom.get(roomId) || []).filter((ts) => now - ts <= 30_000);
     sentTimestampsByRoom.set(roomId, list);
     return list.length;
   }
@@ -208,7 +226,7 @@
   function recordConfirmedSend(el) {
     const meta = getComposerMeta(el);
     const now = Date.now();
-    const list = (sentTimestampsByRoom.get(meta.roomId) || []).filter((ts) => now - ts <= 60_000);
+    const list = (sentTimestampsByRoom.get(meta.roomId) || []).filter((ts) => now - ts <= 30_000);
     list.push(now);
     sentTimestampsByRoom.set(meta.roomId, list);
   }
@@ -222,6 +240,8 @@
     clearInterval(positionTimer);
     positionTimer = null;
     if (!current) return;
+    current.removePrivacyListener?.();
+    clearTimeout(current.maskTimer);
     clearComposerClasses(current.el);
     current.host.remove();
     current = null;
@@ -240,6 +260,7 @@
   }
 
   function showPanel(el, result, blocked) {
+    if (stealthMode && !result.risky) { closePanel(); return; }
     const id = getTargetKey(el);
     const targetSig = getTargetSignature(el);
     const meta = getComposerMeta(el);
@@ -249,6 +270,8 @@
     if (current && current.el === el && current.targetSig === targetSig) {
       current.id = id;
       current.result = result;
+      current.root.querySelector('[data-act="goal"]').hidden = !result.risky;
+      current.root.querySelector('[data-act="goal"]').selectedIndex = 0;
       if (blocked) current.blocked = true;
       current.titleEl.textContent = stealthMode
         ? result.risky
@@ -264,6 +287,7 @@
       const previewTextEl = current.root.querySelector(".preview-text");
       const previewLabelEl = current.root.querySelector(".preview-label");
       const replaceBtn = current.root.querySelector('[data-act="replace"]');
+      if (stealthMode) { current.mask(); return; }
       if (result.next) {
         previewLabelEl.textContent = stealthMode ? "Suggested phrasing" : result.suggestionLabel || "Suggested replacement";
         previewTextEl.textContent = result.next;
@@ -328,6 +352,7 @@
 
     root.innerHTML = `
       <style>
+        [hidden] { display:none !important; }
         :host {
           all: initial;
           position: fixed;
@@ -508,7 +533,9 @@
             <p class="preview-text"></p>
           </div>
           <div class="hint" hidden></div>
+          <select aria-label="Choose a response goal" data-act="goal" style="margin:6px 0;max-width:100%;font:inherit" hidden></select>
           <div class="actions">
+            <button type="button" data-act="peek" hidden>Preview 10s</button>
             <button type="button" class="primary" data-act="replace">Replace draft</button>
             <button type="button" data-act="wait" hidden>Wait 15m</button>
             <button type="button" data-act="keep">Keep editing</button>
@@ -533,7 +560,7 @@
     titleEl.textContent = headlineText;
     badgeEl.textContent = result.risky && holdSeconds > 0 ? `${holdSeconds}s hold` : result.risky ? "Wait advised" : "CGuard";
 
-    if (Array.isArray(result.flags) && result.flags.length > 0) {
+    if (!stealthMode && Array.isArray(result.flags) && result.flags.length > 0) {
       flagsEl.hidden = false;
       for (const f of result.flags.slice(0, 4)) {
         const span = document.createElement("span");
@@ -561,14 +588,14 @@
       replaceBtn.disabled = true;
     }
 
-    if (result.hint) {
+    if (!stealthMode && result.hint) {
       hintEl.hidden = false;
       hintEl.textContent = result.hint;
     }
 
     if (result.risky) {
       overrideBtn.hidden = false;
-      el.classList.add(result.severity === "C3" ? "cguard-held" : "cguard-held-warn");
+      if (!stealthMode) el.classList.add(result.severity === "C3" ? "cguard-held" : "cguard-held-warn");
       st.state = "held";
     } else {
       st.state = "optional_suggestion";
@@ -608,7 +635,7 @@
       const composerWrap = el.closest('[data-qa="message_input"], .composer-box, .p-message_input, footer') || el;
       const wrapBox = composerWrap.getBoundingClientRect();
       const scopeBox = getComposerScope(el)?.getBoundingClientRect() || wrapBox;
-      const width = Math.min(window.innerWidth - 24, Math.max(320, Math.min(Math.max(box.width, wrapBox.width), 680)));
+      const width = Math.min(window.innerWidth - 24, Math.max(320, Math.min(Math.max(box.width, wrapBox.width), stealthMode ? 420 : 680)));
       host.style.width = `${width}px`;
       const anchorTop = Math.min(box.top, wrapBox.top);
       const above = anchorTop - host.offsetHeight - 10;
@@ -621,23 +648,71 @@
         host.style.top = `${Math.min(below, Math.max(8, window.innerHeight - host.offsetHeight - 8))}px`;
       }
 
-      if (result.risky) {
-        const secs = Math.ceil((until - Date.now()) / 1000);
+      if (current?.result.risky) {
+        const secs = Math.ceil((current.until - Date.now()) / 1000);
         if (secs > 0) {
           overrideBtn.disabled = true;
           overrideBtn.textContent = `Hold ${secs}s`;
           badgeEl.textContent = `${secs}s hold`;
         } else {
           overrideBtn.disabled = false;
-          overrideBtn.textContent = "Allow original once";
+          overrideBtn.textContent = current.confirmId === current.id && current.confirmUntil > Date.now() ? "Confirm send raw" : "Override…";
           badgeEl.textContent = "Hold ready";
         }
       }
     }
 
+    const goal = root.querySelector('[data-act="goal"]');
+    goal.hidden = !result.risky;
+    if (stealthMode) {
+      const peek = root.querySelector('[data-act="peek"]');
+      const preview = root.querySelector(".preview");
+      current.mask = () => {
+        clearTimeout(current.maskTimer);
+        preview.hidden = goal.hidden = replaceBtn.hidden = timingEl.hidden = true;
+        previewTextEl.textContent = previewLabelEl.textContent = "";
+        peek.hidden = !current.result.next;
+        peek.textContent = "Preview 10s";
+      };
+      current.mask();
+      peek.onclick = () => {
+        if (!isStillValid() || !current.result.next) return closePanel();
+        if (!preview.hidden) return current.mask();
+        previewTextEl.textContent = current.result.next;
+        previewLabelEl.textContent = "Suggested phrasing";
+        preview.hidden = replaceBtn.hidden = replaceBtn.disabled = false;
+        peek.textContent = "Hide";
+        current.maskTimer = setTimeout(current.mask, 10000);
+      };
+    }
+    goal.add(new Option("Other ways to respond…",""));
+    for (const [label,text] of [
+      ["Esclarecer", "Quero entender melhor. O que aconteceu?"],
+      ["Manter posição", "Entendi seu ponto. Continuo discordando da proposta."],
+      ["Definir limite", "Não consigo assumir isso agora."],
+      ["Levar ao privado", "Podemos conversar em particular sobre isso?"],
+      ["Pedir tempo", "Preciso revisar o escopo antes de confirmar."],
+      ["Clarify", "Can we walk through what happened?"],
+      ["Hold my position", "I understand your point. I still disagree with the proposal."],
+      ["Set a boundary", "I can’t take this on right now."],
+      ["Revisar alcance", "Necesito revisar el alcance antes de confirmar."]
+    ]) goal.add(new Option(label,text));
+    goal.onchange = () => {
+      if (stealthMode || !isStillValid()) return closePanel();
+      if (!goal.value) return evaluateEditor(el,null);
+      current.result = {...current.result,next:goal.value};
+      previewLabelEl.textContent = "Alternative reply · replaces the entire draft";
+      previewTextEl.textContent = goal.value;
+      replaceBtn.disabled = false;
+    };
+    if (stealthMode) {
+      const hidePreview = () => { if (current?.host === host) current.mask(); };
+      window.addEventListener("blur",hidePreview);
+      current.removePrivacyListener = () => window.removeEventListener("blur",hidePreview);
+    }
     replaceBtn.addEventListener("click", () => {
       const activeResult = current?.result || result;
-      if (!activeResult.next || !isStillValid()) {
+      if (replaceBtn.hidden || !activeResult.next || !isStillValid()) {
         closePanel();
         return;
       }
@@ -699,7 +774,7 @@
       st.state = "waiting";
       st.override = null;
       if (window.CGuardBridge?.saveWaitReminder) {
-        window.CGuardBridge.saveWaitReminder(meta.roomTitle || hostName, 15);
+        window.CGuardBridge.saveWaitReminder(stealthMode ? "Reminder" : meta.roomTitle || hostName, 15);
       }
       titleEl.textContent = stealthMode ? "Reminder saved (15m)" : "Wait reminder saved (15m) — draft left unsent";
       waitBtn.disabled = true;
@@ -719,6 +794,13 @@
     overrideBtn.addEventListener("click", () => {
       const activeUntil = current?.until ?? until;
       if (!isStillValid() || Date.now() < activeUntil) return;
+      if (current.confirmId !== current.id || current.confirmRevision !== st.revision || !(current.confirmUntil > Date.now())) {
+        current.confirmId = current.id;
+        current.confirmRevision = st.revision;
+        current.confirmUntil = Date.now() + 8000;
+        overrideBtn.textContent = "Confirm send raw";
+        return;
+      }
       st.override = { id: current.id, targetSig: current.targetSig, expires: Date.now() + 8_000 };
       st.state = "one_time_override";
       closePanel();
@@ -835,6 +917,62 @@
       }
     }
 
+    if (Questions && !result?.risky && !result?.next && recentMsgs.at(-1)?.who === "them") {
+      const advice = Questions.evaluateBrevityAndRapport(draft, {
+        incomingText: recentMsgs.at(-1).text, isBot: meta.isApp, isPublicThread: meta.isThread,
+      });
+      if (advice.alternative) {
+        const approval = advice.action === "check_intent";
+        result = {risky:approval, action:approval?"hold":"suggest", severity:approval?"C2":"C1",
+          holdSeconds:approval?3:0, next:advice.alternative, suggestionLabel:advice.reason,
+          flags:[{code:"INTENT",label:advice.question || "Check tone",tone:"warn"}]};
+      }
+    }
+
+    // Only the opt-in bridge sees draft text. A result never dispatches a send.
+    if (bridgeReview && !result?.risky && draft.length >= 15) {
+      const key = JSON.stringify([reviewEpoch, st.revision, getTargetKey(el)]);
+      if (st.check?.key !== key) {
+        const check = st.check = { key, pending: true };
+        clearTimeout(st.checkTimer);
+        st.checkTimer = setTimeout(async () => {
+          if (paused || !bridgeReview || !el.isConnected || st.check !== check || key !== JSON.stringify([reviewEpoch, st.revision, getTargetKey(el)])) return;
+          try {
+            const response = await chrome.runtime.sendMessage({type:"BRIDGE_FETCH", path:"/v1/evaluate", method:"POST",
+              body:{conversation:{platform:mail?"other":isSlack?"slack":isWhatsApp?"whatsapp":"telegram",
+                conversationId:crypto.randomUUID(), title:"Web draft", kind:"dm", keyStrength:"title", participantNames:[]},
+                draft, window:[], hasAttachment:false, isSendIntent:false, useLLM:true}});
+            if (response?.ok && response.authenticated) check.decision = response.data;
+          } catch { /* Worker unavailable: retain synchronous local rules. */ }
+          finally {
+            check.pending = false;
+            if (el.isConnected && !paused && bridgeReview && st.check === check &&
+                key === JSON.stringify([reviewEpoch, st.revision, getTargetKey(el)])) {
+              if (check.notice) check.notice.remove();
+              evaluateEditor(el, null);
+            }
+          }
+        }, sendEvent ? 0 : 300);
+      }
+      const check = st.check;
+      if (check.pending && sendEvent) {
+        sendEvent.preventDefault();
+        sendEvent.stopImmediatePropagation();
+        if (!check.notice) {
+          const notice = check.notice = document.createElement("div");
+          notice.setAttribute("role", "status");
+          notice.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:2147483647;background:#25262a;color:white;padding:12px;border-radius:12px";
+          notice.textContent = "CGuard · Checking draft… Send again after review";
+          document.body.append(notice);
+          setTimeout(() => notice.remove(), 4000);
+        }
+        return;
+      }
+      if (["intercept_panel","intercept_hard_c3","hold_burst_newline"].includes(check.decision?.action)) {
+        result = {risky:true, action:"hold", severity:"C2", holdSeconds:5, next:null,
+          flags:[{code:"BRIDGE",label:"Review before sending",tone:"danger"}]};
+      }
+    }
     if (!result) {
       st.state = "editing";
       if (sendEvent) {
@@ -906,34 +1044,55 @@
 
   function closeQuestionBar() {
     if (questionHost) {
+      questionHost.cleanup?.();
       questionHost.remove();
       questionHost = null;
     }
   }
 
   function renderQuestionAndQuickReplyBar(el) {
-    if (!Questions || !el || paused || current || readDraftText(el)) {
+    if (stealthMode || !Questions || !el || paused || current || readDraftText(el)) {
       closeQuestionBar();
       return;
     }
     const sc = getComposerScope(el);
-    const container = sc?.closest('[data-qa="threads_flexpane"], [data-qa="message_pane"]') || document;
-    const rawNodes = [...container.querySelectorAll('[data-qa="message-text"], .p-rich_text_section, .message-in .selectable-text, .Message .text-content')].slice(-12);
+    const container = mail ? (el.closest(".if, .nH.bkK, [data-thread-id]") || sc) :
+      sc?.closest('[data-qa="threads_flexpane"], [data-qa="message_pane"], #main, .MiddleColumn, #column-center') || document;
+    if (isExcludedEditor(el)) return closeQuestionBar();
+    const target = getTargetSignature(el);
+    const meta = getComposerMeta(el);
+    const valid = () => !paused && !current && el.isConnected && !isExcludedEditor(el) &&
+      getTargetSignature(el) === target && !readDraftText(el);
+    const rawNodes = [...container.querySelectorAll('[data-qa="message-text"], .p-rich_text_section, .message-in .selectable-text, .message-out .selectable-text, .Message .text-content, .bubble .message, .a3s')]
+      .filter(n => !el.contains(n) && !n.closest('[contenteditable=true], .gmail_quote') &&
+        !n.parentElement?.closest('[data-qa="message-text"]') && n.getClientRects().length &&
+        (!isSlack || Boolean(n.closest('[data-qa="threads_flexpane"], .p-threads_flexpane, [data-cguard-scope="thread"]')) === meta.isThread))
+      .slice(-60);
     const msgs = rawNodes.map((n, i) => ({
-      id: n.getAttribute("data-msg-id") || `m-${i}`,
-      sender: n.getAttribute("data-sender") || "Participant",
-      text: (n.textContent || "").trim(),
+      id: n.getAttribute("data-msg-id") || "m-"+i,
+      node: n, conversationId: target,
+      sender: n.getAttribute("data-sender") || n.closest('[data-qa="message_container"], .Message')?.querySelector('[data-qa="message_sender_name"], .sender-title')?.textContent || "Participant",
+      text: (n.textContent || "").trim().slice(0,2000),
       isQuoteDuplicate: n.getAttribute("data-quote-duplicate") === "true",
-      who: n.closest(".message-out, .own") ? "me" : "them",
-      isDM: isWhatsApp || isTelegram,
-    })).filter((m) => m.text && !el.contains(rawNodes[m.id?.split("-")[1] || 0]));
+      who: n.closest(".message-out, .own, .is-out, [data-is-self=true]") ? "me" : "them",
+      isDM: Boolean(el.closest('[data-chat-type="private"], [data-chat-type="dm"]')),
+    })).filter(m => m.text);
 
-    const qs = Questions.extractQuestions(msgs, { names: ["Alex"], handles: ["@alex"] });
+    const choice = q => {
+      const node = msgs.find(m => m.id === q.sourceMessageId)?.node;
+      if (!questionChoices.has(node)) questionChoices.set(node, new Map());
+      const states = questionChoices.get(node);
+      const key = JSON.stringify([target, q.partIndex, q.originalMessage]);
+      return {state:states.get(key), set:value=>states.set(key,value)};
+    };
+    const aliases = selfAliases.split(",").map(a=>a.trim()).filter(Boolean);
+    const qs = Questions.extractQuestions(msgs, { names: aliases.filter(a=>!a.startsWith("@")), handles: aliases.filter(a=>a.startsWith("@")) })
+      .filter(q=>choice(q).state !== "done");
     const forMe = qs.filter((q) => q.bucket === "for_me");
     const lastIncoming = [...msgs].reverse().find((m) => m.who !== "me");
     const quickReplies = lastIncoming ? Questions.suggestQuickReplies(lastIncoming.text) : [];
 
-    if (forMe.length === 0 && quickReplies.length === 0) {
+    if (qs.length === 0 && quickReplies.length === 0 && !isSlack && !isWhatsApp && !isTelegram && !mail) {
       closeQuestionBar();
       return;
     }
@@ -951,10 +1110,10 @@
         .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
         .pill { background: #18191e; border: 1px solid #343640; color: #e4e4e7; border-radius: 999px; padding: 4px 10px; cursor: pointer; font-size: 11.5px; }
         .pill.q { border-color: #4b5563; font-weight: 600; }
-        .drawer { margin-bottom: 6px; background: #141518; border: 1px solid #3a3b42; border-radius: 10px; padding: 10px; width: 380px; box-shadow: 0 12px 30px rgba(0,0,0,0.4); }
+        .drawer { position:absolute; bottom:100%; max-height: min(48vh,380px); overflow:auto; max-width:calc(100vw - 50px); overflow-wrap:anywhere; margin-bottom: 6px; background: #141518; border: 1px solid #3a3b42; border-radius: 10px; padding: 10px; width: 380px; box-shadow: 0 12px 30px rgba(0,0,0,0.4); }
         .qitem { padding: 6px 8px; border-radius: 7px; background: #1b1c22; margin-top: 6px; border: 1px solid #2a2c35; }
         .qmeta { font-size: 10.5px; color: #9b9ca6; margin-bottom: 3px; }
-        .qbtns { display: flex; gap: 6px; margin-top: 6px; }
+        .qbtns { display: flex; flex-wrap:wrap; gap: 6px; margin-top: 6px; }
         button { font: inherit; background: #23252d; color: #ececef; border: 1px solid #343640; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 11px; }
         button.primary { background: #f4f4f5; color: #111215; border-color: transparent; font-weight: 600; }
       </style>
@@ -965,13 +1124,15 @@
     const drawer = root.querySelector(".drawer");
 
     function insertSafeUnsent(text) {
-      if (!el.isConnected || readDraftText(el)) return;
+      if (!valid()) return closeQuestionBar();
       el.focus();
-      document.execCommand("insertText", false, text);
+      if (!valid() || document.activeElement !== el) return;
+      const inserted = document.execCommand("insertText", false, text);
       closeQuestionBar();
+      return inserted;
     }
 
-    if (forMe.length > 0) {
+    if (qs.length > 0) {
       const qBtn = document.createElement("button");
       qBtn.className = "pill q";
       qBtn.setAttribute("data-act", "open-questions");
@@ -980,21 +1141,38 @@
         drawer.hidden = !drawer.hidden;
         if (!drawer.hidden) {
           drawer.innerHTML = `<div style="font-weight:600;font-size:12px;">Questions (${forMe.length} for you · ${qs.length} open)</div>`;
-          for (const q of forMe.slice(0, 3)) {
+          const ordered = [...forMe, ...qs.filter(x => x.bucket !== "for_me")];
+          ordered.sort((a,b)=>Number(choice(a).state === "later")-Number(choice(b).state === "later"));
+          for (const q of ordered) {
             const ctxDraft = Questions.draftFromContext(q, msgs);
             const item = document.createElement("div");
             item.className = "qitem";
-            item.innerHTML = `
-              <div class="qmeta">${q.sender} · ${q.relevance}</div>
-              <div>${q.text}</div>
-              <div class="qmeta" style="margin-top:4px;">Based on: ${ctxDraft.basedOn.map((b) => b.sender + ": " + b.excerpt).join(" | ")}</div>
-              <div class="qbtns">
-                <button type="button" class="primary" data-qact="draft">Draft from context</button>
-                <button type="button" data-qact="own">Write my own</button>
-              </div>
-            `;
-            item.querySelector('[data-qact="draft"]').addEventListener("click", () => insertSafeUnsent(ctxDraft.draft));
-            item.querySelector('[data-qact="own"]').addEventListener("click", () => { closeQuestionBar(); el.focus(); });
+            const source = msgs.find(m => m.id === q.sourceMessageId);
+            const label = document.createElement("div");
+            label.className = "qmeta";
+            label.textContent = q.sender + " · " + q.relevance;
+            const excerpt = document.createElement("div");
+            excerpt.textContent = q.text;
+            const preview = document.createElement("p");
+            preview.textContent = ctxDraft.draft;
+            const actions = document.createElement("div");
+            actions.className = "qbtns";
+            const action = (name, text, fn) => {
+              const btn = document.createElement("button");
+              btn.dataset.qact = name;
+              btn.textContent = text;
+              btn.onclick = () => {
+                if (!valid() || !source?.node.isConnected || source.node.textContent.trim().slice(0,2000) !== source.text) return closeQuestionBar();
+                fn();
+              };
+              actions.append(btn);
+            };
+            if (q.bucket !== "outgoing") action("draft","Draft from context",()=>insertSafeUnsent(ctxDraft.draft));
+            action("own","Write my own",()=>{el.focus(); closeQuestionBar();});
+            action("source","Source",()=>source.node.scrollIntoView({block:"center"}));
+            action("later","Later",()=>{choice(q).set("later"); drawer.append(item);drawer.scrollTop=0;});
+            action("done","Done",()=>{choice(q).set("done"); renderQuestionAndQuickReplyBar(el); questionHost?.shadowRoot.querySelector('[data-act="open-questions"]')?.click();});
+            item.append(label,excerpt,preview,actions);
             drawer.appendChild(item);
           }
         }
@@ -1002,19 +1180,72 @@
       row.appendChild(qBtn);
     }
 
+    const start = document.createElement("button");
+    start.className = "pill";
+    start.textContent = "Compose…";
+    start.onclick = () => {
+      if (!valid()) return closeQuestionBar();
+      drawer.replaceChildren();
+      drawer.hidden = false;
+      for (const [intent, phrase] of [
+        ["Retomar", "Conseguiu avançar nisso? Tem algo travando?"],
+        ["Pedir ajuda", "Consegue me dar uma mão com uma coisa?"],
+        ["Esclarecer", "Quero entender melhor. O que aconteceu?"],
+        ["Discordar", "Vejo de outro jeito. Podemos comparar as opções?"],
+        ["Manter limite", "Entendi seu ponto. Ainda assim, não consigo assumir isso."],
+        ["Negociar prazo", "Antes de fechar o prazo, preciso revisar o escopo."],
+        ["Reparar", "Falei de um jeito atravessado, foi mal. Vamos voltar ao ponto?"],
+        ["Conversar por voz", "Acho melhor falar por ligação. Pode ser?"],
+        ["Follow up", "Any progress on this? Anything blocking you?"],
+        ["Push back", "I see it differently. Can we go through the trade-offs?"],
+        ["Buy time", "I need to check the scope before committing."],
+        ["Aclarar", "¿Podemos revisar el alcance antes de confirmar?"]
+      ]) {
+        const option = document.createElement("button");
+        option.className = "qitem";
+        option.textContent = intent+" · "+phrase;
+        option.onclick = () => insertSafeUnsent(phrase);
+        drawer.append(option);
+      }
+    };
+    row.append(start);
+    const preferred = replyPreferences.get(el);
+    if (preferred?.target === target) quickReplies.sort((a,b)=>Number(b.text === preferred.text)-Number(a.text === preferred.text));
     for (const qr of quickReplies.slice(0, 3)) {
       const btn = document.createElement("button");
       btn.className = "pill";
       btn.setAttribute("data-act", "quick-reply");
       btn.textContent = qr.createsObligation ? `${qr.text} · follow-up` : qr.text;
-      btn.addEventListener("click", () => insertSafeUnsent(qr.text));
+      btn.addEventListener("click", () => {
+        if (insertSafeUnsent(qr.text) && !qr.requiresUserTruth && !qr.createsObligation)
+          replyPreferences.set(el, {target, text:qr.text});
+      });
       row.appendChild(btn);
     }
 
-    host.style.left = `${Math.max(12, box.left)}px`;
-    host.style.top = `${Math.max(8, box.top - 38)}px`;
     document.body.appendChild(host);
     questionHost = host;
+    function positionBar() {
+      if (!valid()) return closeQuestionBar();
+      const anchor = el.closest('[data-qa="message_input"], .p-message_input, footer, .Composer, .input-message-container') || el;
+      const rect = anchor.getBoundingClientRect();
+      const top = Math.min(innerHeight - 8, rect.top) - host.offsetHeight - 10;
+      host.style.left = Math.max(10, Math.min(innerWidth-420,rect.left))+"px";
+      host.style.top = Math.max(8,top)+"px";
+      drawer.style.maxHeight = Math.min(380, Math.max(60,top - 42))+"px";
+      if (top < 100) {
+        drawer.style.bottom = "auto";
+        drawer.style.top = "100%";
+        drawer.style.maxHeight = Math.max(60,innerHeight - rect.bottom - 80)+"px";
+        host.style.top = Math.min(innerHeight-50,rect.bottom+6)+"px";
+      } else {
+        drawer.style.removeProperty("bottom");
+        drawer.style.removeProperty("top");
+      }
+    }
+    positionBar();
+    const timer = setInterval(positionBar, 500);
+    host.cleanup = () => clearInterval(timer);
   }
 
   window.addEventListener(
@@ -1022,6 +1253,7 @@
     (e) => {
       const el = findEditorFromNode(e.target);
       if (el && !readDraftText(el)) renderQuestionAndQuickReplyBar(el);
+      else if (e.target !== questionHost) closeQuestionBar();
     },
     true
   );
@@ -1096,8 +1328,8 @@
           site: hostName,
           editorFound: fields.length > 0,
           composerCount: fields.length,
-          roomTitle: meta?.roomTitle || "",
-          protectionState: paused ? "Paused" : fields.length > 0 ? "Actively protected" : "Waiting for composer",
+          roomTitle: stealthMode ? "" : meta?.roomTitle || "",
+          protectionState: paused ? "Paused" : fields.length > 0 ? "Composer detected · Send unverified" : "Waiting for composer",
           stealthMode,
           paused,
           lastCheckAt,

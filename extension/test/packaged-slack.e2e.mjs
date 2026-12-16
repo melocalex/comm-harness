@@ -159,6 +159,36 @@ try {
   const threadEditor = page.locator("#threadEditor");
   const threadSend = page.locator("#threadSendBtn");
 
+  // Default privacy must mask both DOM text and affordances while keeping the gate.
+  await mainEditor.click();
+  assert.equal(await page.locator("#cguard-qbar").count(), 0);
+  await mainEditor.fill("you fucking prick check privateTicket42");
+  await mainEditor.press("Enter");
+  const masked = page.locator("#cguard-review");
+  await masked.waitFor({state:"visible"});
+  assert.equal(await page.evaluate(()=>window.sentEvents.length),0);
+  assert.doesNotMatch(await masked.evaluate(h=>h.shadowRoot.textContent),/privateTicket42|Raven|Direct insult/i);
+  await masked.locator('[data-act=peek]').click({timeout:3000});
+  assert.match(await masked.locator(".preview-text").textContent(),/privateTicket42/);
+  await mainEditor.fill("you fucking prick check privateTicket43");
+  assert.equal(await masked.locator(".preview-text").textContent(),"");
+  assert.equal(await masked.locator("[data-act=goal]").isVisible(), false);
+  assert.equal(await masked.locator("[data-act=replace]").isVisible(), false);
+  await page.screenshot({path:path.join(screenshotsDir,"slack-stealth.png")});
+  await masked.locator('[data-act=peek]').click();
+  await masked.locator(".preview-text").waitFor({state:"hidden",timeout:12000});
+  assert.equal(await masked.locator(".preview-text").textContent(),"");
+  await sw.evaluate(()=>chrome.storage.local.set({stealthMode:false}));
+  await masked.locator(".preview-text").waitFor({state:"visible",timeout:3000});
+  await sw.evaluate(()=>chrome.storage.local.set({stealthMode:true}));
+  await masked.locator(".preview-text").waitFor({state:"hidden",timeout:3000});
+  assert.doesNotMatch(await masked.evaluate(h=>h.shadowRoot.textContent),/privateTicket43/);
+  await mainEditor.press("Enter");
+  assert.equal(await page.evaluate(()=>window.sentEvents.length),0);
+  await mainEditor.fill("");
+  await sw.evaluate(()=>chrome.storage.local.set({stealthMode:false}));
+  await page.reload();
+  console.log("PASS stealth: default mask, hold, deliberate preview, remask on edit");
   // 1. Clean send reaches fake receiver EXACTLY ONCE
   await mainEditor.click();
   await mainEditor.fill("Raveeeeen");
@@ -266,7 +296,12 @@ try {
   assert.equal(sent.length, 2, "Waiting out 5s timer MUST NEVER auto-send");
 
   // Click Allow original once, then immediately edit draft -> override MUST be revoked!
-  await page.locator("#cguard-review").evaluate((h) => h.shadowRoot.querySelector('[data-act="override"]').click());
+  await page.locator("#cguard-review").evaluate((h) => {
+    const button = h.shadowRoot.querySelector('[data-act="override"]');
+    button.click();
+    if (button.textContent !== "Confirm send raw") throw Error("Missing second confirmation");
+    button.click();
+  });
   await mainEditor.press("Space");
   await mainEditor.type("!");
   await mainEditor.press("Enter");
@@ -276,7 +311,12 @@ try {
 
   // Wait 5s again, click Allow original once, press Enter -> sends exactly once!
   await page.waitForTimeout(5300);
-  await page.locator("#cguard-review").evaluate((h) => h.shadowRoot.querySelector('[data-act="override"]').click());
+  await page.locator("#cguard-review").evaluate((h) => {
+    const button = h.shadowRoot.querySelector('[data-act="override"]');
+    button.click();
+    if (button.textContent !== "Confirm send raw") throw Error("Missing second confirmation");
+    button.click();
+  });
   await mainEditor.press("Enter");
   sent = await page.evaluate(() => window.sentEvents);
   assert.equal(sent.length, 3, "Valid one-time override must allow sending once");

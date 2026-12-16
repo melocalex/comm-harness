@@ -16,7 +16,7 @@ try {
       '<'+wrapper+'><div contenteditable="true" '+attrs+'></div><button>Send</button></'+wrapper.split(" ")[0]+'>'}));
     await page.goto("https://"+host);
     await page.evaluate(() => {
-      window.chrome.storage = {local:{get:(_,cb)=>cb({})},onChanged:{addListener(){}}};
+      window.chrome.storage = {local:{get:(_,cb)=>cb({stealthMode:false})},onChanged:{addListener(){}}};
       window.sent = 0;
       document.addEventListener("keydown",e=>{if(e.key==="Enter"){window.sent++;e.preventDefault()}});
       document.querySelector("button").onclick=()=>window.sent++;

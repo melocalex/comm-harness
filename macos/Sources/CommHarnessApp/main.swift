@@ -4,9 +4,19 @@ import SwiftUI
 
 private final class DraftClearanceStore: @unchecked Sendable {
     private let lock = NSLock()
+    private var editor = ""
     private var clearedDraft: String = ""
     private var overrideDraft: String = ""
     private var overrideExpiresAt: Date = .distantPast
+
+    func invalidate(editor: String = "") {
+        lock.withLock {
+            self.editor = editor
+            clearedDraft = ""
+            overrideDraft = ""
+            overrideExpiresAt = .distantPast
+        }
+    }
 
     func setCleared(_ text: String) {
         lock.withLock { clearedDraft = text }
@@ -25,8 +35,11 @@ private final class DraftClearanceStore: @unchecked Sendable {
         }
     }
 
-    func checkSyncState(for live: String) -> (overridden: Bool, cleared: Bool) {
+    func checkSyncState(for live: String, editor: String) -> (overridden: Bool, cleared: Bool) {
         lock.withLock {
+            guard editor == self.editor else { return (false, false) }
+            if overrideDraft != live { overrideDraft = "" }
+            if clearedDraft != live { clearedDraft = "" }
             let now = Date()
             if overrideDraft == live && now <= overrideExpiresAt {
                 overrideDraft = ""
@@ -46,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let screenAdapter = ScreenVisionAdapter()
     private let keyGate = KeyGate()
     private let overlay = OverlayController()
+    private var reviewingSend = false
     private let clearance = DraftClearanceStore()
     private var bridge: LocalHTTPBridge?
 
@@ -56,7 +70,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pollTimer: Timer?
     private var typingDebounceTimer: Timer?
     private var nilSnapshotTicks: Int = 0
-    private var lastSnapshot: AXSnapshot?
+    private var lastSnapshot: AXSnapshot? {
+        didSet {
+            if oldValue?.editorKey != lastSnapshot?.editorKey || oldValue?.draftText != lastSnapshot?.draftText {
+                clearance.invalidate(editor: lastSnapshot?.editorKey ?? "")
+            }
+        }
+    }
     private var lastEvaluatedDraft: String = ""
     private var lastDecision: EvaluationDecision?
     private var lastBriefedRoomKey: String = ""
@@ -123,8 +143,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.menu = menu
     }
 
+    private func syncPrivacy(_ enabled: Bool) {
+        if viewModel?.config.stealthMode != enabled { viewModel?.config.stealthMode = enabled }
+        guard overlay.privateMode != enabled else { return }
+        overlay.privateMode = enabled
+        overlay.resetConfirmation()
+        overlay.hideChip()
+    }
+
     private func updateMenuBarTitle() async {
         let state = await engine.runtimeState()
+        syncPrivacy(state.stealthMode)
         if state.panicMode {
             statusItem?.button?.image = NSImage(systemSymbolName: "shield.slash", accessibilityDescription: "CGuard paused")
             statusItem?.button?.toolTip = "Paused (Passthrough)"
@@ -277,17 +306,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let liveRaw = axRef.readLiveDraftFast(timeoutSeconds: 0.03) else {
                 return nil
             }
-            let live = liveRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if live.isEmpty || live.hasPrefix("*") {
+            let live = liveRaw.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if live.isEmpty {
                 return nil
             }
-            let state = clearanceRef.checkSyncState(for: live)
+            let state = clearanceRef.checkSyncState(for: live, editor: liveRaw.key)
             if state.overridden {
                 return .pass
             }
             if Tier0Engine.isDirectInsult(live) {
                 return .interceptHardC3
             }
+            if live.hasPrefix("*") { return .pass }
             // Gate-Until-AI-Cleared: ANY non-trivial draft (>= 15 chars) that hasn't been cleared by Gemini yet
             // holds Return synchronously so pastes, typos ("retaraded"), and subtle hostility can NEVER slip through!
             if live.count >= 15 && !state.cleared {
@@ -312,23 +342,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyGate.onReturnIntercepted = { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                guard let snap = self.axAdapter.captureFocusedSnapshot() ?? self.lastSnapshot else { return }
+                guard !self.reviewingSend, let snap = self.axAdapter.captureFocusedSnapshot() else { return }
+                self.reviewingSend = true
+                defer { self.reviewingSend = false }
                 self.lastSnapshot = snap
                 self.viewModel?.activeSnapshot = snap
                 let draft = snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !draft.isEmpty else { return }
+                self.lastDecision = nil
 
                 // Show calm checking state while running full Tier0 + Gemini evaluation on this exact draft
                 self.overlay.showStatus("CGuard · Checking draft…", ready: true) {}
                 await self.evaluateSnapshot(snap, force: true, requireLLMForLongDraft: true)
 
-                guard let dec = self.lastDecision else { return }
+                guard let live = self.axAdapter.captureFocusedSnapshot(),
+                      live.bundleId == snap.bundleId, live.editorKey == snap.editorKey,
+                      live.draftText == snap.draftText, let dec = self.lastDecision else {
+                    self.overlay.hideChip()
+                    return
+                }
                 if dec.action == .pass || dec.action == .warnChip {
-                    // Gemini cleared it as safe -> mark cleared and forward Return seamlessly!
+                    // Never replay a delayed Return into a potentially different editor.
                     self.clearance.setCleared(draft)
                     self.overlay.hideAll()
                     self.keyGate.updateState(policy: .pass, activeInSupportedApp: true, isProcessingDraft: false)
-                    self.keyGate.postVerifiedReturn()
+                    self.overlay.showStatus("Checked · Send again to confirm", ready: true) {}
                     return
                 }
 
@@ -357,9 +395,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onApplyText = { [weak self] newText in
             guard let self, let expected = self.lastSnapshot,
                   let live = self.axAdapter.captureFocusedSnapshot(),
-                  live.bundleId == expected.bundleId, live.windowTitle == expected.windowTitle,
+                  live.bundleId == expected.bundleId, live.editorKey == expected.editorKey,
                   live.draftText == expected.draftText, !live.draftText.isEmpty,
-                  self.axAdapter.replaceFocusedDraft(with: newText) else {
+                  !Tier0Engine.isDirectInsult(newText),
+                  self.axAdapter.replaceFocusedDraft(with: newText, expectedOriginal: expected.draftText) else {
                 NSSound.beep()
                 return
             }
@@ -376,30 +415,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self, let snap = self.lastSnapshot else { return }
                 let ref = snap.toConversationRef()
-                await self.engine.parkDraft(entityKey: ref.entityKey, title: ref.title, text: snap.draftText, minutes: minutes)
-                _ = try? await self.engine.saveDecision(DecisionRecord(
-                    title: "Parked in \(ref.title)",
-                    situation: snap.draftText,
-                    entityKey: ref.entityKey,
-                    choice: .wait,
-                    status: .waiting,
-                    reasoning: "Parked for \(minutes)m from pre-send gate",
-                    waitUntil: Date().addingTimeInterval(TimeInterval(minutes * 60))
-                ))
+                do {
+                    try await self.engine.parkFromGate(entityKey: ref.entityKey, title: ref.title, text: snap.draftText, minutes: minutes)
+                } catch {
+                    self.overlay.showStatus("Draft parked in memory only", ready: false) {}
+                }
             }
         }
 
         overlay.onSendOriginal = { [weak self] in
             guard let self else { return }
-            let exactDraft = self.lastSnapshot?.draftText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard let expected = self.lastSnapshot, let live = self.axAdapter.readLiveDraftFast(),
+                  live.key == expected.editorKey, live.text == expected.draftText, !live.text.isEmpty else { return }
+            let exactDraft = live.text
             self.clearance.armOverride(exactDraft, durationSeconds: 8.0)
             self.keyGate.resetBurstWindow()
-            self.keyGate.updateState(policy: .pass, activeInSupportedApp: true, isProcessingDraft: false)
-            if let snap = self.lastSnapshot {
-                Task {
-                    await self.engine.recordMessageSent(conversation: snap.toConversationRef(), outcomeKind: "override")
-                }
-            }
         }
     }
 
@@ -412,11 +442,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.viewModel?.accessibilityGranted = trusted
                     self.viewModel?.statusBanner = nil
                 }
-                let paused = await self.engine.runtimeState().panicMode
+                let runtime = await self.engine.runtimeState()
+                if self.overlay.privateMode != runtime.stealthMode { await self.updateMenuBarTitle() }
+                let paused = runtime.panicMode
                 if trusted && !paused && !self.keyGate.isRunning { _ = self.keyGate.start() }
                 let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
                 let isSupportedFrontmost = SlackAXAdapter.supportedBundles[bundle] != nil
-                guard !paused, let snap = self.axAdapter.captureFocusedSnapshot() else {
+                let running = trusted && !paused && self.keyGate.isRunning
+                if self.viewModel?.keyGateAvailable != running { self.viewModel?.keyGateAvailable = running }
+                guard trusted, !paused, let snap = self.axAdapter.captureFocusedSnapshot() else {
+                    if self.viewModel?.composerFocused == true { self.viewModel?.composerFocused = false }
+                    if paused || !trusted { self.viewModel?.activeSnapshot = nil }
                     if isSupportedFrontmost && !paused && self.lastSnapshot != nil && self.nilSnapshotTicks < 2 {
                         // Brief Electron AX re-render grace (up to 400ms) so the panel never drops out mid-paste
                         self.nilSnapshotTicks += 1
@@ -437,8 +473,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 self.nilSnapshotTicks = 0
-                let roomChanged = self.lastSnapshot?.windowTitle != snap.windowTitle
+                if self.viewModel?.composerFocused != true { self.viewModel?.composerFocused = true }
+                let roomChanged = self.lastSnapshot?.editorKey != snap.editorKey
                 let draftChanged = self.lastSnapshot?.draftText != snap.draftText
+                let pasteSizedChange = abs(snap.draftText.count - (self.lastSnapshot?.draftText.count ?? 0)) >= 8
+                if draftChanged || roomChanged {
+                    self.overlay.resetConfirmation()
+                    self.overlay.rewriteResult = nil
+                }
 
                 if roomChanged {
                     self.typingDebounceTimer?.invalidate()
@@ -477,6 +519,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                     // Debounce full evaluation & UI update by 450ms after typing pauses so panel never flickers per letter
                     self.typingDebounceTimer?.invalidate()
+                    if pasteSizedChange || instantRisky {
+                        await self.evaluateSnapshot(snap, force: true)
+                        return
+                    }
                     let capturedSnap = snap
                     self.typingDebounceTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
                         Task { @MainActor in
@@ -535,7 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             enriched.useLLM = true
             decision = await engine.evaluate(enriched)
         }
-        guard lastSnapshot?.windowTitle == snap.windowTitle, lastSnapshot?.draftText == snap.draftText else { return }
+        guard lastSnapshot?.editorKey == snap.editorKey, lastSnapshot?.draftText == snap.draftText else { return }
         self.lastDecision = decision
         viewModel?.activeDecision = decision
 
@@ -570,9 +616,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let req = EvaluateRequest(conversation: snap.toConversationRef(), draft: snap.draftText, window: snap.recentRows)
         let rw = await engine.rewrite(req, mode: mode)
         overlay.isLoadingRewrite = false
-        guard lastSnapshot?.windowTitle == snap.windowTitle, lastSnapshot?.draftText == snap.draftText else { return }
+        guard lastSnapshot?.editorKey == snap.editorKey, lastSnapshot?.draftText == snap.draftText else { return }
         // Safety invariant: NEVER offer a rewrite that still contains an insult!
-        if !rw.rewritten.isEmpty && !Tier0Engine.isDirectInsult(rw.rewritten) {
+        if rw.passedInvariants && !rw.rewritten.isEmpty && !Tier0Engine.isDirectInsult(rw.rewritten) {
             overlay.rewriteResult = rw
             if let dec = lastDecision {
                 overlay.showInterventionPanel(decision: dec, rewrite: rw, resetCooldown: false)
@@ -627,6 +673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             _ = await engine.toggleStealthMode()
             await updateMenuBarTitle()
+            if let snap = lastSnapshot { await evaluateSnapshot(snap, force: true) }
         }
     }
 
@@ -656,6 +703,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 }
+
+#if DEBUG
+// Isolated layout smoke test. Do not acquire the desktop lock or start event monitors.
+if CommandLine.arguments.contains("--preview-dashboard") {
+    _ = NSApplication.shared
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let engine = HarnessEngine(configStore: ConfigStore(configDirectory: dir),
+                               vault: SecondBrainVault(vaultPath: dir.appendingPathComponent("vault").path))
+    let vm = AppViewModel(engine: engine, axAdapter: SlackAXAdapter())
+    vm.config.stealthMode = true
+    let window = NSWindow(contentRect: NSRect(x:0, y:0, width:960, height:640),
+                          styleMask:[.titled,.resizable], backing:.buffered, defer:false)
+    window.appearance = NSAppearance(named:.darkAqua)
+    let view = NSHostingView(rootView: CGuardDashboardView(viewModel:vm))
+    window.contentView = view
+    window.setContentSize(NSSize(width:960,height:640))
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    view.layoutSubtreeIfNeeded()
+    guard let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { exit(1) }
+    view.cacheDisplay(in:view.bounds, to:bitmap)
+    guard let png = bitmap.representation(using:.png, properties:[:]) else { exit(1) }
+    let output = dir.appendingPathComponent("dashboard.png")
+    try FileManager.default.createDirectory(at:dir, withIntermediateDirectories:true)
+    try png.write(to:output)
+    print(output.path)
+    exit(0)
+}
+#endif
 
 // Hold this descriptor until process exit, including across simultaneous launches.
 let instanceLock = open(NSHomeDirectory() + "/Library/Caches/com.commharness.cguard.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)

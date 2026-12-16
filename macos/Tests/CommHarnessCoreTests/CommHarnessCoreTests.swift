@@ -2,10 +2,46 @@ import XCTest
 @testable import CommHarnessCore
 
 final class CommHarnessCoreTests: XCTestCase {
+    func testSharedDirectInsults() throws {
+        let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let cases = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: root.appendingPathComponent("extension/test/fixtures/direct-insults.json")))
+        for (draft, expected) in cases {
+            XCTAssertEqual(Tier0Engine.isDirectInsult(draft), expected, draft)
+        }
+    }
+
+    func testCommitmentBoundaries() {
+        for draft in ["beleza faço isso hoje ainda", "I'll deliver today", "lo entrego mañana"] {
+            XCTAssertEqual(ContinuityEngine.classifyCommitmentCandidate(text: draft), .commitment)
+        }
+        for draft in ["não faço isso hoje", "talvez entrego amanhã", "entrego sexta?", "I will not deliver today"] {
+            XCTAssertNotEqual(ContinuityEngine.classifyCommitmentCandidate(text: draft), .commitment)
+        }
+    }
+
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ch-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    func testStealthWaitStaysOutOfHistoryAndCountsOnce() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = HarnessEngine(configStore: ConfigStore(configDirectory: dir),
+            vault: SecondBrainVault(vaultPath: dir.appendingPathComponent("vault").path))
+        await engine.setStealthMode(true)
+        try await engine.parkFromGate(entityKey: "room", title: "Example", text: "private sample", minutes: 15)
+        let parked = await engine.getParkedDraft(entityKey: "room")
+        let records = await engine.listDecisions()
+        XCTAssertEqual(parked?.text, "private sample")
+        XCTAssertTrue(records.isEmpty)
+        await engine.setStealthMode(false)
+        try await engine.parkFromGate(entityKey: "second", title: "Demo", text: "public sample", minutes: 15)
+        let saved = await engine.listDecisions()
+        let totals = await engine.telemetrySummary()
+        XCTAssertEqual(saved.map { $0.situation }, ["public sample"])
+        XCTAssertEqual(totals.waitsChosen, 2)
     }
 
     func testSlackDirectInsultsRequireReview() async throws {
@@ -195,6 +231,10 @@ final class CommHarnessCoreTests: XCTestCase {
         let hits = ragB.search(query: "orcamento sexta cliente", entityKey: "slack:acme:client-x", domain: .workClient)
         XCTAssertFalse(hits.isEmpty)
         XCTAssertEqual(hits.first?.id, mem.id)
+        let otherWorkspace = ragB.search(query: "orcamento sexta cliente", entityKey: "slack:other:client-x", domain: .workClient)
+        XCTAssertTrue(otherWorkspace.isEmpty)
+        XCTAssertTrue(ragB.search(query: "orcamento sexta cliente", entityKey: "slack:acme:client-x", domain: .partner).isEmpty)
+        XCTAssertTrue(ragB.search(query: "orcamento sexta cliente", entityKey: "").isEmpty)
     }
 
     func testStrictestMemberInGroupTightensProfile() {

@@ -5,8 +5,7 @@ import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.text.InputType
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -59,6 +58,22 @@ class ChatAccessibilityService : AccessibilityService() {
     private var expanded: Boolean = false
     private var activeBriefJob: Job? = null
 
+    private val mask = Runnable {
+        expanded = false
+        detailBox?.visibility = LinearLayout.GONE
+        replyView?.text = ""
+    }
+
+    private fun clearContext() {
+        activeBriefJob?.cancel()
+        currentBrief = null
+        lastRoomKey = ""
+        pillLabel?.removeCallbacks(mask)
+        mask.run()
+        summaryView?.text = ""
+        pillContainer?.visibility = LinearLayout.GONE
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -73,18 +88,24 @@ class ChatAccessibilityService : AccessibilityService() {
             "org.telegram.messenger" -> "telegram"
             "com.Slack" -> "slack"
             "com.discord" -> "discord"
-            else -> return
+            else -> { if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) clearContext(); return }
         }
 
-        val root = rootInActiveWindow ?: return
+        val root = rootInActiveWindow ?: return clearContext()
+        if (root.packageName?.toString() != pkg) return clearContext()
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (field != null && !isComposer(field)) {
+            return clearContext()
+        }
         val extracted = extractVisibleTexts(root)
-        if (extracted.isEmpty()) return
+        if (extracted.size < 2) return clearContext()
 
         val roomTitle = extracted.first().take(42)
         val recentMsgs = extracted.drop(1).takeLast(6).map { WindowMessage(who = "them", text = it) }
         val lastLine = recentMsgs.lastOrNull()?.text?.take(48).orEmpty()
-        val roomKey = "$platform:$roomTitle::$lastLine"
-        if (roomKey == lastRoomKey || recentMsgs.isEmpty()) return
+        val roomKey = "$pkg:${root.windowId}:$roomTitle::$lastLine"
+        if (roomKey == lastRoomKey && currentStealth == getSharedPreferences("comm_harness_prefs", Context.MODE_PRIVATE).getBoolean("stealth_mode", true)) return
+        clearContext()
         lastRoomKey = roomKey
 
         val prefs = getSharedPreferences("comm_harness_prefs", Context.MODE_PRIVATE)
@@ -121,10 +142,11 @@ class ChatAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        removePill()
+        clearContext()
     }
 
     override fun onDestroy() {
+        clearContext()
         super.onDestroy()
         removePill()
         scope.cancel()
@@ -134,6 +156,7 @@ class ChatAccessibilityService : AccessibilityService() {
         val out = mutableListOf<String>()
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 12 || out.size >= 30) return
+            if (node.isPassword || node.isEditable || !node.isVisibleToUser) return
             val txt = node.text?.toString()?.trim()
             if (!txt.isNullOrEmpty() && txt.length in 3..260 && !node.isEditable) {
                 out.add(txt)
@@ -165,8 +188,13 @@ class ChatAccessibilityService : AccessibilityService() {
             textSize = 12f
             setTextColor(Color.parseColor("#D4D4D8"))
             setOnClickListener {
-                expanded = !expanded
-                detailBox?.visibility = if (expanded) LinearLayout.VISIBLE else LinearLayout.GONE
+                removeCallbacks(mask)
+                if (expanded) { mask.run(); return@setOnClickListener }
+                val brief = currentBrief ?: return@setOnClickListener
+                expanded = true
+                replyView?.text = brief.suggestedReply
+                detailBox?.visibility = LinearLayout.VISIBLE
+                if (currentStealth) postDelayed(mask, 10_000L)
             }
         }
         pillLabel = header
@@ -227,13 +255,14 @@ class ChatAccessibilityService : AccessibilityService() {
         }
 
         windowManager?.addView(container, params)
+        container.visibility = LinearLayout.GONE
         pillContainer = container
     }
 
     private fun updatePillUI(brief: ProactiveRoomBrief, stealth: Boolean) {
         pillLabel?.text = if (stealth) "· ${brief.stealthWaitLabel}" else "● ${brief.waitLabel} · ${brief.roomMood}"
         summaryView?.text = if (stealth) "Suggested phrasing ready" else brief.summary
-        replyView?.text = brief.suggestedReply
+        pillContainer?.visibility = LinearLayout.VISIBLE
         val mins = if (brief.recommendedWaitMinutes > 0) brief.recommendedWaitMinutes else 15
         waitBtn?.text = if (mins >= 60) "Wait ${mins / 60}h" else "Wait ${mins}m"
     }
@@ -253,7 +282,8 @@ class ChatAccessibilityService : AccessibilityService() {
         val mins = if (brief.recommendedWaitMinutes > 0) brief.recommendedWaitMinutes else 15
         val nowIso = Instant.now().toString()
         val vault = PortableVaultStore(File(filesDir, "comm-harness-vault"))
-        vault.appendDecision(
+        val stealth = currentStealth || getSharedPreferences("comm_harness_prefs", Context.MODE_PRIVATE).getBoolean("stealth_mode", true)
+        if (!stealth) vault.appendDecision(
             DecisionRecord(
                 id = UUID.randomUUID().toString(),
                 title = "Wait ${mins}m — ${brief.roomTitle}",
@@ -270,27 +300,38 @@ class ChatAccessibilityService : AccessibilityService() {
         val toastText = if (currentStealth) "Timer set (${mins}m)" else "Wait reminder set for ${mins}m"
         Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
 
-        val roomTitle = brief.roomTitle
-        val stealth = currentStealth
+        val roomTitle = if (stealth) "Reminder" else brief.roomTitle
         val intent = Intent(this, WaitReminderReceiver::class.java).apply {
             putExtra("roomTitle", roomTitle)
             putExtra("stealth", stealth)
             putExtra("mins", mins)
         }
         val pending = PendingIntent.getBroadcast(
-            this, roomTitle.hashCode(), intent,
+            this, brief.roomTitle.hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
         alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + mins * 60_000L, pending)
     }
 
-    /** Replaces editable input text safely — NEVER clicks Send. Falls back to clipboard copy. */
+    private fun isComposer(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isEditable || !node.isFocused || !node.isVisibleToUser || node.isPassword) return false
+        val type = node.inputType
+        if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+        if (type and InputType.TYPE_MASK_VARIATION !in setOf(InputType.TYPE_TEXT_VARIATION_NORMAL,
+                InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE, InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE)) return false
+        val label = listOfNotNull(node.viewIdResourceName, node.hintText).joinToString(" ").lowercase()
+        if (listOf("search", "buscar", "pesquis", "password", "otp", "pin", "senha", "url", "verification").any(label::contains)) return false
+        return Regex("\\b(message|mensagem|mensaje|entry)\\b|message_input|chat_input").containsMatchIn(label)
+    }
+
     private fun insertReplyIntoActiveComposer(text: String?) {
-        if (text.isNullOrBlank()) return
-        val root = rootInActiveWindow
-        val editable = root?.let { findEditableNode(it) }
-        if (editable != null) {
+        if (text.isNullOrBlank() || currentBrief == null) return
+        val root = rootInActiveWindow ?: return
+        val editable = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val lines = extractVisibleTexts(root)
+        val key = "${root.packageName}:${root.windowId}:${lines.firstOrNull()?.take(42)}::${lines.lastOrNull()?.take(48)}"
+        if (editable != null && isComposer(editable) && key == lastRoomKey && editable.text.isNullOrBlank()) {
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
@@ -300,20 +341,7 @@ class ChatAccessibilityService : AccessibilityService() {
                 return
             }
         }
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("draft", text))
-        expanded = false
-        detailBox?.visibility = LinearLayout.GONE
-    }
-
-    private fun findEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isEditable && node.isFocusable) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findEditableNode(child)
-            if (found != null) return found
-        }
-        return null
+        Toast.makeText(this, "Focus an empty message field in the original chat.", Toast.LENGTH_SHORT).show()
     }
 
     private fun removePill() {

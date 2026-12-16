@@ -26,6 +26,22 @@ public final class NonActivatingPanel: NSPanel {
 
 @MainActor
 public final class OverlayController: ObservableObject {
+    @Published var privateMode = true
+    @Published var previewVisible = false
+    private var previewTask: Task<Void,Never>?
+    func maskPreview() {
+        previewTask?.cancel()
+        previewVisible = false
+    }
+    func peek() {
+        maskPreview()
+        previewVisible = true
+        previewTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            self?.previewVisible = false
+        }
+    }
+
     @Published public var currentDecision: EvaluationDecision?
     @Published public var rewriteResult: RewriteResult?
     @Published public var isLoadingRewrite: Bool = false
@@ -35,6 +51,7 @@ public final class OverlayController: ObservableObject {
     private var statusText: String?
 
     func showStatus(_ text: String, ready: Bool, action: @escaping () -> Void) {
+        if privateMode && text == "CGuard · Connected" { hideChip(); return }
         if statusText == text, chipPanel?.isVisible == true { return }
         let panel = chipPanel ?? NonActivatingPanel(contentRect: .zero)
         chipPanel = panel
@@ -131,13 +148,30 @@ public final class OverlayController: ObservableObject {
         chipPanel?.orderOut(nil)
     }
 
+    @Published var confirmRawArmed = false
+    private var confirmTimer: Timer?
+    func resetConfirmation() {
+        maskPreview()
+        confirmTimer?.invalidate()
+        confirmRawArmed = false
+    }
+    func armConfirmation() {
+        resetConfirmation()
+        confirmRawArmed = true
+        confirmTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.resetConfirmation() }
+        }
+    }
+
     public func hideDetailPanel() {
+        resetConfirmation()
         cooldownTimer?.invalidate()
         cooldownTimer = nil
         detailPanel?.orderOut(nil)
     }
 
     private func showChip(decision: EvaluationDecision) {
+        if privateMode { hideChip(); return }
         statusText = nil
         if chipPanel == nil {
             let panel = NonActivatingPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 32))
@@ -237,7 +271,7 @@ struct StealthChipView: View {
 
 struct InterventionPanelView: View {
     @ObservedObject var controller: OverlayController
-    @State private var confirmRawArmed: Bool = false
+
 
     private let bgCard = Color(red: 0.08, green: 0.083, blue: 0.095)       // #141518
     private let bgHeader = Color(red: 0.095, green: 0.10, blue: 0.115)    // #18191d
@@ -248,7 +282,7 @@ struct InterventionPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let dec = controller.currentDecision {
-                let stealth = dec.presentation.stealthMode
+                let stealth = controller.privateMode || dec.presentation.stealthMode
                 let isRed = dec.verdict == .red || dec.severity == .c3
 
                 // 1. Top Header Strip
@@ -293,6 +327,7 @@ struct InterventionPanelView: View {
                 Divider().overlay(Color(white: 0.16))
 
                 VStack(alignment: .leading, spacing: 10) {
+                    if !stealth {
                     // 2. Flag Chips Row
                     HStack(spacing: 6) {
                         ForEach(Array(reasonChips(for: dec, stealth: stealth).prefix(4).enumerated()), id: \.offset) { _, chip in
@@ -322,6 +357,15 @@ struct InterventionPanelView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(stealth ? Color(white: 0.2) : Color(red: 0.25, green: 0.21, blue: 0.13), lineWidth: 1))
                     }
 
+                    }
+                    if stealth && !controller.previewVisible {
+                        HStack {
+                            Text("Details hidden").foregroundStyle(Color.gray)
+                            Spacer()
+                            Button("Preview for 10s") { controller.peek() }
+                                .disabled(controller.rewriteResult?.rewritten.isEmpty != false && dec.decisionSupport?.waitReplyOption.isEmpty != false)
+                        }.font(.system(size: 12)).foregroundStyle(Color.white)
+                    } else {
                     // 4. Inset Reformulated Draft Preview Box
                     VStack(alignment: .leading, spacing: 5) {
                         Text(stealth ? "Suggested phrasing" : (controller.isLoadingRewrite ? "Reformulating in your voice..." : "Reformulated (your voice)"))
@@ -356,10 +400,13 @@ struct InterventionPanelView: View {
                     .background(bgInset, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(white: 0.16), lineWidth: 1))
 
+                    }
                     // 5. Action Row
                     HStack(spacing: 7) {
                         let applyCandidate = controller.rewriteResult?.rewritten ?? dec.decisionSupport?.waitReplyOption
-                        if let candidate = applyCandidate, !candidate.isEmpty {
+                        if stealth && controller.previewVisible { Button("Hide") { controller.maskPreview() } }
+                        if stealth && !controller.previewVisible && applyCandidate?.isEmpty == false { EmptyView() }
+                        else if let candidate = applyCandidate, !candidate.isEmpty {
                             Button {
                                 controller.onApplyText?(candidate)
                                 controller.hideDetailPanel()
@@ -422,9 +469,9 @@ struct InterventionPanelView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(white: 0.18), lineWidth: 1))
-                        } else if !confirmRawArmed {
+                        } else if !controller.confirmRawArmed {
                             Button {
-                                confirmRawArmed = true
+                                controller.armConfirmation()
                             } label: {
                                 Text("Override…")
                                     .font(.system(size: 11, weight: .medium))
@@ -436,11 +483,11 @@ struct InterventionPanelView: View {
                             .buttonStyle(.plain)
                         } else {
                             Button {
-                                confirmRawArmed = false
+                                controller.resetConfirmation()
                                 controller.onSendOriginal?()
                                 controller.hideDetailPanel()
                             } label: {
-                                Text("Confirm send raw")
+                                Text(stealth ? "Confirm" : "Confirm send raw")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(Color(red: 0.99, green: 0.65, blue: 0.65))
                                     .padding(.horizontal, 8)
@@ -473,7 +520,7 @@ struct InterventionPanelView: View {
 
     private func headlineText(for dec: EvaluationDecision, stealth: Bool) -> String {
         if stealth {
-            return dec.severity == .c3 ? "Draft check — hold before sending" : "Draft check — review wording"
+            return "Review before sending"
         }
         if dec.severity == .c3 || controller.rewriteResult?.providerId == "local-tone" {
             return "Hold on — blocked before sending"

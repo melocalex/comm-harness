@@ -119,6 +119,18 @@ public actor HarnessEngine {
         configStore.appendTelemetry(TelemetryEvent(kind: "decision_wait", domain: .unknown, severity: .c1))
     }
 
+    /// One user action produces one wait event. Private drafts never enter the synced decision log.
+    public func parkFromGate(entityKey: String, title: String, text: String, minutes: Int) throws {
+        parkDraft(entityKey: entityKey, title: title, text: text, minutes: minutes)
+        guard !config.stealthMode else { return }
+        try vault.upsertDecision(DecisionRecord(
+            title: "Parked in \(title)", situation: text, entityKey: entityKey,
+            choice: .wait, status: .waiting, reasoning: "Parked for \(minutes)m from pre-send gate",
+            waitUntil: Date().addingTimeInterval(TimeInterval(minutes * 60))
+        ))
+        rag = SecondBrainRAG(vault: vault)
+    }
+
     public func getParkedDraft(entityKey: String) -> ParkedDraft? {
         pruneParked()
         return parkedDrafts[entityKey.lowercased()]

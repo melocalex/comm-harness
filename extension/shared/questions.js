@@ -9,7 +9,7 @@
 
   function detectLang(text) {
     const n = norm(text);
-    if (/\b(subiu|pode|cade|vc|voce|nao|to |ta |olha|fechar|valor|atualizei|fiquei|ontem|erro|print|ate que enfim|kkk|pra)\b/.test(n)) return "pt";
+    if (/\b(consegue|chegando|chegou|mandei|recebeu|aprovar|prazo|sexta|obrigado|obrigada|subiu|pode|cade|vc|voce|nao|to |ta |olha|fechar|valor|atualizei|fiquei|ontem|erro|print|ate que enfim|kkk|pra)\b/.test(n)) return "pt";
     if (/\b(necesito|puedes|confirmacion|viernes|precio|enlace|manana|ahora mismo|revisar)\b/.test(n)) return "es";
     return "en";
   }
@@ -62,8 +62,9 @@
       if (msg.isQuoteDuplicate) continue;
 
       const textNorm = norm(msg.text.replace(/^\s*>.*$/gm, ""));
-      if (!textNorm || seenFingerprints.has(textNorm)) continue;
-      seenFingerprints.add(textNorm);
+      const fingerprint = JSON.stringify([msg.accountId,msg.conversationId,msg.threadId,msg.sender,msg.id || textNorm]);
+      if (!textNorm || seenFingerprints.has(fingerprint)) continue;
+      seenFingerprints.add(fingerprint);
 
       const parts = splitIntoSubQuestions(msg.text);
       if (!parts.length) continue;
@@ -72,9 +73,10 @@
       const fullNorm = norm(msg.text);
 
       // Check if explicitly addressed to someone else (e.g., "Ben asks Jo for logs")
-      const mentionsSelf =
-        selfHandles.some((h) => fullNorm.includes(h)) ||
-        selfNames.some((n) => new RegExp(`(?:^|[\\s,@])${n}(?:[\\s,:?!]|$)`).test(fullNorm));
+      const mentionsSelf = [...selfHandles, ...selfNames].some(alias => {
+        const literal = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp("(?:^|[\\s,@])" + literal + "(?:[\\s,:?!.]|$)").test(fullNorm);
+      });
       const mentionsOtherFirst = /^(?:@?[a-z]{2,14})[,:]\s+/i.test(msg.text.trim()) && !mentionsSelf;
 
       parts.forEach((part, idx) => {
@@ -127,7 +129,11 @@
    */
   function draftFromContext(question, messages = []) {
     const qNorm = norm(question.text);
-    const laterMsgs = (messages || []).filter((m) => m && !m.deleted && m.id !== question.sourceMessageId);
+    const start = messages.findIndex(m => m?.id === question.sourceMessageId);
+    const source = messages[start];
+    const laterMsgs = start < 0 ? [] : messages.slice(start+1).filter(m =>
+      m && !m.deleted && !m.isQuoteDuplicate && m.threadId === source.threadId &&
+      m.conversationId === source.conversationId && m.accountId === source.accountId);
     const corrections = laterMsgs.filter((m) =>
       /\b(still failing|failed|broken|not ready|ainda falhando|quebrou|blocked|nao passou|todavia falla)\b/i.test(m.text || "")
     );
@@ -138,6 +144,9 @@
     }));
 
     const lang = detectLang(question.text);
+    if (corrections.length && /did staging pass/.test(qNorm) && !/ship/.test(qNorm)) {
+      return {draft:"I see a failure report. Can we confirm which checks passed on staging?", basedOn:evidence, missingInfo:"Verify staging checks"};
+    }
     if (corrections.length > 0 && /\b(staging|ship|friday|deploy|release|producao|produção)\b/i.test(qNorm)) {
       const latest = corrections[corrections.length - 1];
       const draft =
@@ -145,7 +154,7 @@
           ? `${latest.text.replace(/\.$/, "")}, então ainda não consigo confirmar o envio.`
           : lang === "es"
           ? `${latest.text.replace(/\.$/, "")}, así que todavía no puedo confirmar la salida.`
-          : `${latest.text.replace(/\.$/, "")} on staging, so I can’t confirm Friday yet.`;
+          : `${latest.text.replace(/\.$/, "")} — I can’t confirm ${/\bfriday\b/.test(qNorm) ? "Friday" : "the release"} yet.`;
       return {
         draft,
         basedOn: evidence,
@@ -186,7 +195,7 @@
     const lang = detectLang(incomingText);
 
     // 1. High-consequence approval / deploy / price ask -> SUPPRESS ambiguous "OK" / "Fechado" / "Certo"
-    if (/\b(pode subir em producao|deploy to production|can we close at this price|posso fechar nesse valor|can i deploy|podemos cerrar)\b/i.test(n)) {
+    if (/\b(aprovar|aprova|preco|prazo|valor|approve|approval|deadline|pode subir em producao|deploy to production|can we close at this price|posso fechar nesse valor|can i deploy|podemos cerrar)\b/i.test(n)) {
       if (lang === "pt") {
         return [
           { text: "Ainda não consigo confirmar", intent: "buy_time", createsObligation: false },
@@ -287,6 +296,9 @@
       ];
     }
 
+    if (/\b(chegando|chegou|a caminho)\b/.test(n)) return ["Tô indo", "Tô chegando", "Ainda não saí"].map(text => ({text, intent:"status_choice", requiresUserTruth:true}));
+    if (/\b(mandei|recebeu|obrigado|obrigada)\b/.test(n)) return ["Certo", "Tranquilo", "Boa, valeu!"].map(text => ({text, intent:"ack", createsObligation:false}));
+    if (/\b(consegue ajudar|sabe como)\b/.test(n)) return [{text:"Gostaria de ajudar, mas não sei",intent:"decline"}, {text:"Vou checar e te falo",intent:"follow_up", createsObligation:true}];
     return [];
   }
 
@@ -334,7 +346,7 @@
           action: "check_intent",
           reason: "Here, 'ok' could be read as approving the price or commitment.",
           question: "Confirmar recebimento ou aprovar o valor?",
-          alternative: "vi aqui, ainda preciso confirmar",
+          alternative: /\b(approve|price|can i)\b/.test(inc) ? "Seen, still need to confirm." : "vi aqui, ainda preciso confirmar",
         };
       }
       return { action: "stay_quiet", reason: "Routine short acknowledgment — fits naturally.", alternative: null };

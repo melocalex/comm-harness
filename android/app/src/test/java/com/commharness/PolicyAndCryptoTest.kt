@@ -7,6 +7,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PolicyAndCryptoTest {
+    // Mirrors extension/test/fixtures/direct-insults.json
+    @Test
+    fun directInsultRegression() {
+        val cases = mapOf(
+            "yooooo raven you prick ass bitch" to true,
+            "yooooo raven terrible review are you retarded" to true,
+            "fuck uuu bitch" to true,
+            "Raven are you retaraded that PR you sent me was senseless i believe you must be better prepared this some sort of pedophile bullshit" to true,
+            "fuk u" to true,
+            "u dum" to true,
+            "idi0t" to true,
+            "seu idiota" to true,
+            "eres un idiota" to true,
+            "bora almoçar?" to false,
+            "lgtm, merging now" to false,
+            "*actually PR #70" to false,
+        )
+        for ((draft, expected) in cases) {
+            org.junit.Assert.assertEquals(draft, expected, Tier0Engine.isDirectInsult(draft))
+        }
+    }
+
     @Test
     fun offlineBriefDetectsDecisionPressureAndRecommendsWait() {
         val conv = ConversationRef(

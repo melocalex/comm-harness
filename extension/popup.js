@@ -64,7 +64,7 @@ function renderReminders(list) {
     const row = document.createElement("div");
     row.className = "rem-item";
     const label = document.createElement("span");
-    label.textContent = `${r.roomTitle} · ${minsLeft}m left`;
+    label.textContent = `${stealthToggle.checked ? "Reminder" : r.roomTitle} · ${minsLeft}m left`;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = "Cancel";
@@ -84,19 +84,27 @@ function updateBadge(paused, tabInfo) {
     localRulesStatus.textContent = "Paused (passthrough)";
     return;
   }
-  localRulesStatus.textContent = "Active (offline-ready)";
+  localRulesStatus.textContent = tabInfo?.ok ? "Local rules loaded" : "Tab not verified";
   if (tabInfo && tabInfo.editorFound) {
-    protectionBadge.textContent = "Actively protected";
-    protectionBadge.className = "pill ok";
+    protectionBadge.textContent = tabInfo.protectionState || "Composer detected";
+    protectionBadge.className = "pill warn";
   } else {
-    protectionBadge.textContent = "Local rules ready";
+    protectionBadge.textContent = tabInfo?.ok ? "Waiting for composer" : "No connection";
     protectionBadge.className = "pill";
   }
 }
 
 async function init() {
-  const local = await chrome.storage.local.get(["stealthMode", "panicMode"]);
-  stealthToggle.checked = Boolean(local.stealthMode);
+  const local = await chrome.storage.local.get(["stealthMode", "panicMode", "bridgeReview", "selfAliases"]);
+  const aliases = document.getElementById("selfAliases");
+  aliases.value = local.selfAliases ?? "Alex, @alex";
+  aliases.closest(".row").hidden = local.stealthMode !== false;
+  aliases.closest(".row").style.display = local.stealthMode !== false ? "none" : "";
+  aliases.onchange = () => chrome.storage.local.set({ selfAliases:aliases.value.trim() });
+  const bridgeReview = document.getElementById("bridgeReview");
+  bridgeReview.checked = !!local.bridgeReview;
+  bridgeReview.onchange = () => chrome.storage.local.set({bridgeReview: bridgeReview.checked});
+  stealthToggle.checked = local.stealthMode !== false;
   panicToggle.checked = Boolean(local.panicMode);
 
   const [tabInfo, remResp, health] = await Promise.all([
@@ -133,7 +141,11 @@ async function init() {
 
 stealthToggle.addEventListener("change", async () => {
   const stealthMode = stealthToggle.checked;
+  document.getElementById("selfAliases").closest(".row").hidden = stealthMode;
+  document.getElementById("selfAliases").closest(".row").style.display = stealthMode ? "none" : "";
+  remindersList.replaceChildren();
   await chrome.storage.local.set({ stealthMode });
+  renderReminders((await sendMsg({type:"LIST_REMINDERS"})).list || []);
   await sendMsg({ type: "BRIDGE_FETCH", path: "/v1/mode", method: "POST", body: { stealthMode } });
 });
 

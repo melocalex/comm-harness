@@ -4,6 +4,7 @@ import SwiftUI
 public enum DashboardDestination: String, CaseIterable, Identifiable {
     case today = "Today"
     case conversations = "Conversations"
+    case memory = "Memory"
     case people = "People"
     case commitments = "Commitments"
     case coach = "Coach"
@@ -16,6 +17,7 @@ public enum DashboardDestination: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "tray.full"
         case .conversations: return "bubble.left.and.bubble.right"
+        case .memory: return "books.vertical"
         case .people: return "person.2"
         case .commitments: return "checklist"
         case .coach: return "sparkles"
@@ -35,6 +37,10 @@ public struct CGuardDashboardView: View {
     @State private var intentText: String = ""
     @State private var intentPreview: String = ""
 
+    @State private var changingPrivacy = false
+    private var discreet: Bool { viewModel.config.stealthMode }
+    private var privateContent: Bool { selected != .today && selected != .integrations }
+
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
     }
@@ -48,12 +54,39 @@ public struct CGuardDashboardView: View {
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 170, ideal: 195, max: 230)
         } detail: {
-            Group {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Image(systemName: discreet ? "eye.slash.fill" : "eye")
+                    Text(discreet ? "Stealth" : "Standard").font(.headline)
+                    Text(discreet ? "Private details hidden" : "Details visible").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("⇧⌘H").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Toggle("Stealth", isOn: Binding(get: { discreet }, set: { enabled in
+                        changingPrivacy = true
+                        if enabled { viewModel.config.stealthMode = true }
+                        Task {
+                            await viewModel.engine.setStealthMode(enabled)
+                            viewModel.config.stealthMode = await viewModel.engine.runtimeState().stealthMode
+                            changingPrivacy = false
+                        }
+                    })).toggleStyle(.switch).labelsHidden().disabled(changingPrivacy)
+                    Divider().frame(height: 18)
+                    Button { Task { await viewModel.refresh() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }.buttonStyle(.borderless).help("Refresh status and activity")
+                }.padding(.horizontal,24).padding(.vertical,14).background(.bar)
+                Divider()
+                if discreet && privateContent {
+                    ContentUnavailableView("Details hidden", systemImage: "eye.slash",
+                        description: Text("Turn off Stealth to open this section. Your send checks stay on when you change modes."))
+                } else {
                 switch selected {
                 case .today:
                     todayView
                 case .conversations:
                     conversationsView
+                case .memory:
+                    HistoryPanel()
                 case .people:
                     PeopleMapView(vm: viewModel)
                 case .commitments:
@@ -65,6 +98,7 @@ public struct CGuardDashboardView: View {
                 case .integrations:
                     integrationsView
                 }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -74,36 +108,54 @@ public struct CGuardDashboardView: View {
     private var todayView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Today")
-                    .font(.title2.weight(.semibold))
-
-                // Honest live protection summary — never fakes metrics or active badges
-                GroupBox("Where am I protected?") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        capabilityRow(
-                            surface: "Slack Desktop (macOS)",
-                            state: viewModel.accessibilityGranted ? .activelyProtected : .unavailable,
-                            detail: viewModel.accessibilityGranted
-                                ? "Accessibility granted"
-                                : "Accessibility not granted to running binary — open System Settings"
-                        )
-                        capabilityRow(
-                            surface: "Browser Extension (Slack / WhatsApp / Telegram / Gmail)",
-                            state: .activelyProtected,
-                            detail: "Local synchronous hold active on supported web editors"
-                        )
-                        capabilityRow(
-                            surface: "Android Helper",
-                            state: .advisory,
-                            detail: "Advisory pill + Protected Drafting Mode (cannot override third-party Send button)"
-                        )
-                    }
-                    .padding(6)
+                HStack {
+                    Text("Today").font(.system(size: 28, weight: .bold, design: .rounded))
+                    Spacer()
+                    Text(Date.now, format: .dateTime.weekday(.wide).month().day()).foregroundStyle(.secondary)
                 }
-
+                HStack(alignment: .center, spacing: 18) {
+                    Image(systemName: discreet ? "eye.slash" : "shield.lefthalf.filled")
+                        .font(.system(size: 28, weight: .medium))
+                        .frame(width: 64, height: 64).background(.white.opacity(0.1), in: Circle())
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(viewModel.keyGateAvailable ? "Input monitor running" : "Input monitor unavailable")
+                            .font(.title2.weight(.semibold))
+                        Text(discreet ? "Names, messages and activity are hidden. Your chat app is still visible." : "Names, messages and recent activity can appear on this screen.")
+                            .foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                }.foregroundStyle(.white).padding(22)
+                    .background(LinearGradient(colors: [Color(red:0.09,green:0.12,blue:0.18),Color(red:0.14,green:0.25,blue:0.29)],startPoint:.topLeading,endPoint:.bottomTrailing), in: RoundedRectangle(cornerRadius:18))
+                HStack(spacing:12) {
+                    check("Accessibility", "hand.raised", viewModel.accessibilityGranted ? "Granted" : "Needs access")
+                    check("Input monitor", "keyboard", viewModel.keyGateAvailable ? "Running" : "Unavailable")
+                    check("Composer", "text.cursor", viewModel.composerFocused ? "Detected" : "No focus")
+                }
+                VStack(alignment: .leading, spacing: 13) {
+                    HStack {
+                        Text("Send coverage").font(.headline)
+                        Spacer()
+                        Button("Check integrations") { selected = .integrations }.buttonStyle(.link)
+                    }
+                    capabilityRow(surface:"Slack Desktop", state:viewModel.keyGateAvailable ? .advisory : .unavailable,
+                        detail:"Return, Send button and replacement need separate verification.")
+                    Divider()
+                    capabilityRow(surface:"Browser extension", state:.advisory, detail:"Check the extension in each tab. No live status here.")
+                    Divider()
+                    capabilityRow(surface:"Android", state:.advisory, detail:"The keyboard cannot block every app’s Send button.")
+                }.padding(18).background(.background, in: RoundedRectangle(cornerRadius:16))
+                if !discreet {
+                if let totals = viewModel.telemetry {
+                    Text("Recorded activity").font(.headline)
+                    HStack(spacing:12) {
+                        check("Rewrites used", "pencil", String(totals.rewritesAccepted))
+                        check("Waits", "clock", String(totals.waitsChosen))
+                        check("Overrides", "arrow.forward", String(totals.overrides))
+                    }
+                }
                 GroupBox("What needs my attention?") {
-                    if viewModel.decisions.isEmpty && viewModel.openLoops.isEmpty {
-                        Text("No open items yet. Deferred decisions and tracked open loops will appear here once confirmed.")
+                    if !viewModel.openLoops.contains(where: { $0.status != .solved }) {
+                        Text("No unresolved items.")
                             .foregroundStyle(.secondary)
                             .padding(6)
                     } else {
@@ -125,26 +177,34 @@ public struct CGuardDashboardView: View {
                     }
                 }
 
-                GroupBox("What patterns am I changing?") {
-                    let review = ContinuityEngine.computeWeeklyReview(
-                        reviewedDrafts: 0,
-                        holds: 0,
-                        rewritesAccepted: 0,
-                        overrides: 0,
-                        selfReportedRegrets: 0,
-                        ratings: [],
-                        unwantedSoftening: 0,
-                        missedHostility: 0,
-                        openCommitments: viewModel.openLoops.filter { $0.status != .solved }.count
-                    )
-                    Text(review.sampleCoverageNote)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(6)
+                if let snapshot = viewModel.activeSnapshot {
+                    let questions = snapshot.recentRows.filter { $0.text.contains("?") || $0.text.localizedCaseInsensitiveContains("please review") }
+                    GroupBox("Last visible context · " + snapshot.toConversationRef().title) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Partial screen context · authors and answers unverified").foregroundStyle(.secondary)
+                            ForEach(questions.indices, id: \.self) { i in
+                                Text(questions[i].text).textSelection(.enabled)
+                            }
+                            if ContinuityEngine.classifyCommitmentCandidate(text: snapshot.draftText) == .commitment {
+                                let count = viewModel.openLoops.filter { $0.status != .solved }.count
+                                Label("Possible commitment · \(count) open items across your lists. Check scope and availability first.", systemImage: "calendar.badge.exclamationmark")
+                                    .foregroundStyle(.orange)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                    }
                 }
             }
-            .padding(20)
-        }
+            }
+            .padding(24)
+        }.background(Color(nsColor:.windowBackgroundColor))
+    }
+
+    private func check(_ name: String, _ symbol: String, _ value: String) -> some View {
+        VStack(alignment:.leading, spacing:8) {
+            Label(name, systemImage:symbol).font(.subheadline).foregroundStyle(.secondary)
+            Text(value).font(.system(size:16, weight:.semibold, design:.rounded)).monospacedDigit()
+        }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+            .background(.background,in:RoundedRectangle(cornerRadius:14))
     }
 
     private var conversationsView: some View {
@@ -161,7 +221,19 @@ public struct CGuardDashboardView: View {
                             Button("Draft Private Opener") {
                                 let clean = intentText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !clean.isEmpty else { return }
-                                intentPreview = "Suggested private DM opener (verify recipient before inserting):\n\"Queria alinhar esse ponto contigo direto pra resolvermos sem ruído. Tem 5 min hoje?\""
+                                let intent = clean.folding(options: .diacriticInsensitive, locale: .current).lowercased()
+                                let openers = [
+                                    ("cobrar|retomar|acompanhar", "Conseguiu avançar nisso? Tem algo travando?"),
+                                    ("limite|recusar", "Entendi o pedido. Não consigo assumir isso agora."),
+                                    ("desculp|reparar", "Falei de um jeito atravessado, foi mal. Podemos retomar?"),
+                                    ("discord|conflito", "Vejo isso de outro jeito. Podemos comparar as opções?"),
+                                    ("prazo|negocia", "Antes de fechar a data, preciso revisar o escopo."),
+                                    ("feedback", "Queria conversar em particular sobre o que aconteceu. Como você viu a situação?"),
+                                    ("ajuda", "Consegue me ajudar a destravar uma coisa?"),
+                                    ("follow up|check in", "Any progress on this? Anything blocking you?"),
+                                    ("disagree|push back", "I see it differently. Can we compare the trade-offs?")
+                                ]
+                                intentPreview = openers.first { intent.range(of: $0.0, options: .regularExpression) != nil }?.1 ?? "Queria conversar sobre isso. Tem um momento?"
                             }
                             .buttonStyle(.borderedProminent)
                             Button("Clear") {
@@ -170,7 +242,7 @@ public struct CGuardDashboardView: View {
                             }
                         }
                         if !intentPreview.isEmpty {
-                            Text(intentPreview)
+                            Text(intentPreview).textSelection(.enabled)
                                 .font(.callout)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -251,6 +323,13 @@ public struct CGuardDashboardView: View {
                 Text("Integrations, Permissions & Coverage")
                     .font(.title2.weight(.semibold))
 
+                GroupBox("Live checks") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(viewModel.keyGateAvailable ? "Keyboard monitor running" : "Keyboard monitor unavailable")
+                        Text(viewModel.composerFocused ? "Focused editor detected" : "No supported editor in focus")
+                        Text("Return, click and replacement need separate live tests. Browser and Android coverage is unverified here.")
+                    }.padding(8)
+                }
                 GroupBox("macOS System Trust") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Accessibility granted: \(viewModel.axAdapter.isAccessibilityGranted(prompt: false) ? "Yes" : "No")")

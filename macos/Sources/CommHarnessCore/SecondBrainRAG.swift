@@ -144,6 +144,11 @@ public struct SecondBrainRAG: Sendable {
 
         var scored: [(IndexedDoc, Double)] = []
         for doc in docs {
+            // Scope before scoring. Global vault search remains available outside a chat.
+            if let entityKey {
+                guard !entityKey.isEmpty, doc.entityKey == entityKey else { continue }
+                if let domain, let source = doc.domain, domain != source { continue }
+            }
             // 1. BM25 score
             var bm25 = 0.0
             let dl = Double(max(1, doc.tokens.count))

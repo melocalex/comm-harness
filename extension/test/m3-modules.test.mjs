@@ -151,3 +151,20 @@ test("M3 all 6 group safeguards + audience change mid-reply + 12A conflict + 12C
   assert.match(planSelected.opener, /Lucas, queria entender contigo o que aconteceu com os últimos prazos/i);
   assert.ok(!planSelected.opener.includes("without making him defensive"), "Private planning text must NEVER leak into outgoing draft");
 });
+
+test("context respects thread, chronology and repeated questions by different people", () => {
+  const messages = [
+    {id:"0",threadId:"A",text:"Still failing"},
+    {id:"1",threadId:"A",sender:"Ana",text:"Alex, can we deploy?"},
+    {id:"2",threadId:"B",text:"Payments still failing"},
+    {id:"3",threadId:"B",sender:"Ben",text:"Alex, can we deploy?"}
+  ];
+  const qs = questions.extractQuestions(messages);
+  assert.equal(qs.length,2);
+  assert.doesNotMatch(questions.draftFromContext(qs[0], messages).draft,/failing|friday/i);
+});
+
+test("custom aliases are literal and match complete handles", () => {
+  const found = questions.extractQuestions([{text:"@alexandre, can you review?"},{text:"A[lex, please review this"}], {names:["A[lex"],handles:["@alex"]});
+  assert.deepEqual(found.map(q=>q.bucket),["all","for_me"]);
+});

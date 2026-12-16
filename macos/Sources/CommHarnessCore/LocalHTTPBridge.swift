@@ -54,12 +54,14 @@ public final class LocalHTTPBridge: @unchecked Sendable {
 
     private func handleConnection(_ conn: NWConnection) {
         conn.start(queue: queue)
-        let timeout = DispatchWorkItem { conn.cancel() }
-        queue.asyncAfter(deadline: .now() + Self.requestTimeout, execute: timeout)
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(Self.requestTimeout)) } catch { return }
+            conn.cancel()
+        }
         receiveRequest(conn: conn, buffer: Data(), timeout: timeout)
     }
 
-    private func receiveRequest(conn: NWConnection, buffer: Data, timeout: DispatchWorkItem) {
+    private func receiveRequest(conn: NWConnection, buffer: Data, timeout: Task<Void, Never>) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
             guard let self else { conn.cancel(); return }
             if error != nil {
