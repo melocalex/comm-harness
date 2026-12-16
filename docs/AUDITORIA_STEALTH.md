@@ -40,3 +40,21 @@ Em extension, rode `npm run verify`. As páginas são controladas e o receptor d
 - Ligar Stealth com uma prévia aberta, mudar de sala e voltar. Verificar ausência de nomes, trechos, classificações e lembretes identificáveis. Testar vários monitores e zoom.
 - No Android, verificar toque no botão do app e ação do teclado separadamente. Testar foco em busca, senha e OTP. Alternar o modo após agendar e observar a notificação bloqueada.
 - Confirmar que nenhuma combinação de prévia, espera, troca de modo, substituição ou expiração envia mensagem. Exigir nova ação manual a cada envio.
+
+---
+
+## Segunda rodada de auditoria e correções (`codex/stealth-review`)
+
+| Prioridade | Achado verificado no código | Correção aplicada e evidência |
+| --- | --- | --- |
+| Alta (P0) | `Cmd+Return` (atalho de envio alternativo do Slack Desktop) não era interceptado em `KeyGate.swift`. | `KeyGate.swift` agora intercepta tanto `Return` puro quanto `Cmd+Return` (sem Shift/Ctrl/Alt) e removeu `postVerifiedReturn()`/`injectShiftReturn()` para impossibilitar replay atrasado por construção. |
+| Alta (P0) | Clique no botão Enviar do Slack não aplicava controle de rajada (3+ mensagens em 30s) nem registrava envios limpos para a janela de rajada. | `KeyGate.swift` passou a verificar `holdBurstNewline` e contagem síncrona `>= 2` também em `leftMouseDown` sobre o botão Enviar, registrando envios limpos. |
+| Alta (P0) | `DraftClearanceStore` não vinculava `editor` explicitamente em `setCleared` e `armOverride`, e `.offerWaitDecision` caía no fluxo de `.pass` durante a digitação. | `main.swift` agora vincula `editorKey` explicitamente em `setCleared` e `armOverride`, e abre o painel de pausa/compra de tempo também para `.offerWaitDecision`. |
+| Alta (P0) | `/v1/live/active` e `onBurstHeld` ainda podiam incluir título de sala/rascunho em Stealth; colagem multiparágrafo do Quill podia truncar em `kAXValueAttribute`; fallback de clipboard não marcava tipos transitórios. | `/v1/live/active` e `onBurstHeld` mascaram campos sensíveis quando `stealthMode` está ativo; `SlackAXAdapter.swift` prioriza filhos recursivos em colagens multiparágrafo e grava `TransientType` + `ConcealedType` com limpeza/restauração garantida. |
+| Alta (P0) | Alternar Stealth no Mac (`⇧⌘H`) não propagava para as abas abertas da extensão. | `HarnessRuntimeState` passou a expor `stealthModeChangedAt`; `extension/background.js`, `popup.js` e `review-panel.js` sincronizam o modo ao consultar `/v1/health` (ao abrir popup ou focar aba), disparando `chrome.storage.onChanged` em todas as abas. |
+| Alta (P0) | `Tier0Engine.softenedDraft("fuck uuu bitch")` (Swift e Kotlin) removia `u bitch` antes de `fuck u`, deixando `"fuck"` como sugestão de substituição. | Ordem de padrões corrigida + rejeição de restos puramente profanos em `Tier0Engine.swift`, `LLMRouter.swift` e `CGuardImeEngine.kt`, coberto por testes de regressão. |
+| Alta (P1) | Histórico local importado (`LocalHistoryStore`) exigia consulta manual e não personalizava automaticamente sugestões ao vivo. | `LocalHistoryStore.resolveScopedPersonalization` + `recordAcceptedSuggestion` integrados a `HarnessEngine.rewrite()` e `LLMRouter.rewrite()` com isolamento estrito por conta/escopo/visibilidade, desambiguação contra homônimos, exclusão em Stealth e invariante de que familiaridade nunca enfraquece bloqueios. |
+| Média (P2) | Lembrete de espera do `cguard-keyboard` usava `Handler.postDelayed` em memória (perdido se o Android encerrar o processo do IME). | Migrado para `AlarmManager` + `CGuardWaitReminderReceiver` (`exported=false`, `VISIBILITY_PRIVATE`, texto genérico sem nome de sala/app). |
+
+### Nota sobre a suíte upstream do HeliBoard
+O workflow upstream do HeliBoard (`.github/workflows/build-test-auto.yml`) executa `./gradlew testRunTestsUnitTest` (não `testDebugUnitTest`). Ao rodar a suíte completa em `testDebugUnitTest` com JDK 21, falhas pré-existentes do upstream aparecem em `CharacterIteratorTest` (`lastGraphemeFails`, `firstGraphemeFails`), `XLinkTest` (`layoutsLinks`) e `InputLogicTest` (`insertLetterIntoWordHangulFails` + NPE em `DefaultDispatcher` do Robolectric). Nenhuma falha envolve os arquivos do CGuard; os 6 testes dedicados em `helium314.keyboard.cguard.CGuardImeEngineTest` passam integralmente.

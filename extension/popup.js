@@ -132,6 +132,16 @@ async function init() {
     bridgeStatus.textContent = health.authenticated
       ? "Connected (authenticated)"
       : "Reachable (token not configured)";
+    if (typeof health.data.stealthMode === "boolean") {
+      const synced = await chrome.storage.local.get(["stealthMode"]);
+      const effectiveStealth = synced.stealthMode !== false;
+      if (stealthToggle.checked !== effectiveStealth) {
+        stealthToggle.checked = effectiveStealth;
+        aliases.closest(".row").hidden = effectiveStealth;
+        aliases.closest(".row").style.display = effectiveStealth ? "none" : "";
+        renderReminders(remResp.list || []);
+      }
+    }
   } else if (health.status === 401 || health.status === 403) {
     bridgeStatus.textContent = "Auth required (check token)";
   } else {

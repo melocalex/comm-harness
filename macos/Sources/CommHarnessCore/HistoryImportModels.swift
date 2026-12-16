@@ -187,3 +187,37 @@ public struct StyleProfilePreview: Codable, Sendable, Equatable {
     public var supportingSnippets: [String]
     public var examplePreview: String
 }
+
+/// Scoped, evidence-based personalization snapshot derived strictly from verified local history
+/// for the matching account, scope (work vs personal), conversation, and visibility.
+/// Familiarity NEVER weakens C2/C3 safety boundaries.
+public struct PersonalizationContext: Codable, Sendable, Equatable {
+    public var accountId: String
+    public var scope: AccountIsolationScope
+    public var conversationId: String
+    public var visibility: ConversationVisibility
+    public var profile: StyleProfilePreview
+    public var stylePairs: [RetrievedStylePair]
+    public var prefersLowercaseOpenings: Bool
+    public var prefersBriefReplies: Bool
+
+    public init(
+        accountId: String,
+        scope: AccountIsolationScope,
+        conversationId: String,
+        visibility: ConversationVisibility,
+        profile: StyleProfilePreview,
+        stylePairs: [RetrievedStylePair],
+        prefersLowercaseOpenings: Bool,
+        prefersBriefReplies: Bool
+    ) {
+        self.accountId = accountId
+        self.scope = scope
+        self.conversationId = conversationId
+        self.visibility = visibility
+        self.profile = profile
+        self.stylePairs = stylePairs
+        self.prefersLowercaseOpenings = prefersLowercaseOpenings
+        self.prefersBriefReplies = prefersBriefReplies
+    }
+}

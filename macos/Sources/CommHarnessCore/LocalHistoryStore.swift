@@ -332,6 +332,147 @@ public final class LocalHistoryStore: @unchecked Sendable {
         )
     }
 
+    /// Resolves a strictly scoped personalization context for live conversation analysis & rewrites.
+    /// Guarantees:
+    /// - Zero cross-account or work/personal leakage
+    /// - Zero DM-to-external-group style transfer (visibility must match exactly)
+    /// - Never returns incoming messages as Alex's own style
+    /// - Returns `nil` when evidence is absent or ambiguous (never guesses across two people with the same name)
+    public func resolveScopedPersonalization(
+        platform: ChatPlatform,
+        workspace: String?,
+        conversationId: String,
+        conversationTitle: String,
+        scope: AccountIsolationScope,
+        visibility: ConversationVisibility,
+        queryIncoming: String,
+        limit: Int = 3
+    ) -> PersonalizationContext? {
+        let allowedSources: Set<HistorySourceKind> = {
+            switch platform {
+            case .slack: return [.slackExport, .slackApi]
+            case .whatsapp: return [.whatsappTxt]
+            case .telegram: return [.telegramJson]
+            case .other: return [.gmailMbox, .gmailApi]
+            case .discord: return []
+            }
+        }()
+        guard !allowedSources.isEmpty else { return nil }
+
+        let normConv = conversationId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normTitle = conversationTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normWs = workspace?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        lock.lock()
+        let matchingCandidates = blob.messages.values.filter { msg in
+            guard allowedSources.contains(msg.source),
+                  msg.scope == scope,
+                  msg.visibility == visibility,
+                  msg.direction == .outgoing,
+                  msg.isEligibleStyleSample,
+                  !msg.rejected,
+                  !msg.isDeleted,
+                  !msg.isForwarded else { return false }
+
+            // Require exact conversationId match, OR workspace-verified title match when workspace matches
+            let msgConv = msg.conversationId.lowercased()
+            let msgTitle = msg.conversationTitle.lowercased()
+            let msgAcct = msg.accountId.lowercased()
+            if !normConv.isEmpty && (msgConv == normConv || normConv.hasSuffix("::\(msgConv)")) {
+                if let normWs, !normWs.isEmpty {
+                    return msgAcct.contains(normWs) || msgConv.contains(normWs)
+                }
+                return true
+            }
+            if let normWs, !normWs.isEmpty, !normTitle.isEmpty,
+               msgTitle == normTitle, msgAcct.contains(normWs) {
+                return true
+            }
+            return false
+        }
+        lock.unlock()
+
+        // Disambiguation guard: if multiple distinct (accountId, conversationId) pairs match (e.g., two Lucases),
+        // refuse to blend them and return nil rather than leaking across people/accounts.
+        let distinctBuckets = Set(matchingCandidates.map { "\($0.accountId)::\($0.conversationId)" })
+        guard distinctBuckets.count == 1, let first = matchingCandidates.first else {
+            return nil
+        }
+
+        let profile = styleProfilePreview(
+            accountId: first.accountId,
+            scope: scope,
+            conversationId: first.conversationId,
+            conversationTitle: first.conversationTitle.isEmpty ? conversationTitle : first.conversationTitle,
+            visibility: visibility
+        )
+        guard profile.sampleCount > 0 else { return nil }
+
+        let pairs = retrieveStylePairs(
+            accountId: first.accountId,
+            scope: scope,
+            conversationId: first.conversationId,
+            visibility: visibility,
+            queryIncoming: queryIncoming,
+            language: profile.dominantLanguage,
+            limit: limit
+        )
+        let prefersLowercase = profile.traits.contains(where: { $0.localizedCaseInsensitiveContains("lowercase") })
+        let prefersBrief = profile.avgCharLength > 0 && profile.avgCharLength <= 55
+
+        return PersonalizationContext(
+            accountId: first.accountId,
+            scope: scope,
+            conversationId: first.conversationId,
+            visibility: visibility,
+            profile: profile,
+            stylePairs: pairs,
+            prefersLowercaseOpenings: prefersLowercase,
+            prefersBriefReplies: prefersBrief
+        )
+    }
+
+    /// Inspectable, reversible learning from an accepted/edited suggestion.
+    /// Stored as a tagged outgoing sample in the encrypted local store so it can be pinned, excluded, or deleted in Memory.
+    @discardableResult
+    public func recordAcceptedSuggestion(
+        source: HistorySourceKind,
+        accountId: String,
+        scope: AccountIsolationScope,
+        conversationId: String,
+        conversationTitle: String,
+        visibility: ConversationVisibility,
+        acceptedText: String,
+        language: String
+    ) throws -> NormalizedHistoryMessage? {
+        let trimmed = acceptedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4, !Tier0Engine.isDirectInsult(trimmed) else { return nil }
+        let msg = NormalizedHistoryMessage(
+            id: "accepted::\(accountId)::\(conversationId)::\(UUID().uuidString)",
+            source: source,
+            accountId: accountId,
+            scope: scope,
+            conversationId: conversationId,
+            conversationTitle: conversationTitle,
+            visibility: visibility,
+            timestamp: Date(),
+            authorId: "self",
+            authorDisplayName: "Me",
+            direction: .outgoing,
+            language: language,
+            text: trimmed,
+            isEligibleStyleSample: true,
+            pinned: false,
+            rejected: false,
+            provenance: "accepted_rewrite"
+        )
+        lock.lock()
+        blob.messages[msg.id] = msg
+        try saveEncrypted()
+        lock.unlock()
+        return msg
+    }
+
     private func tokenize(_ text: String) -> Set<String> {
         let folded = text.folding(options: .diacriticInsensitive, locale: .current).lowercased()
         let parts = folded.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 }

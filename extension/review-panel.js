@@ -1313,6 +1313,17 @@
   window.addEventListener("pointerdown", handleSendPointerOrClick, true);
   window.addEventListener("click", handleSendPointerOrClick, true);
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    try {
+      if (chrome?.runtime?.sendMessage) {
+        chrome.runtime.sendMessage({ type: "BRIDGE_FETCH", path: "/v1/health", method: "GET" }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+    } catch {}
+  });
+
   // Popup status query support
   try {
     if (chrome?.runtime?.onMessage?.addListener) {

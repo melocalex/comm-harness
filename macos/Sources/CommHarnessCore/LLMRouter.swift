@@ -112,16 +112,21 @@ public struct LLMRouter: Sendable {
         memories: [RetrievedMemory],
         voiceGuide: String,
         mode: String,
-        config: AppConfig
+        config: AppConfig,
+        personalization: PersonalizationContext? = nil
     ) async -> RewriteResult {
         guard let target = resolveEndpoint(privacyBand: audience.privacyBand, config: config) else {
-            let fallback = fallbackRewrite(draft: request.draft, mode: mode, audience: audience)
+            let fallback = fallbackRewrite(draft: request.draft, mode: mode, audience: audience, personalization: personalization)
+            let isSafe = !fallback.isEmpty && !Tier0Engine.isDirectInsult(fallback)
             return RewriteResult(
-                rewritten: fallback,
-                edits: RewriteValidator.computeEdits(original: request.draft, rewritten: fallback),
+                rewritten: isSafe ? fallback : "",
+                edits: isSafe ? RewriteValidator.computeEdits(original: request.draft, rewritten: fallback) : [],
                 mode: mode,
-                passedInvariants: true,
-                providerId: "local.fallback"
+                passedInvariants: isSafe,
+                rejectedReasons: isSafe ? [] : ["local_fallback_cannot_clean_insult"],
+                providerId: "local.fallback",
+                personalizationApplied: personalization != nil,
+                personalizationConfidence: personalization?.profile.confidence
             )
         }
 
@@ -179,12 +184,28 @@ public struct LLMRouter: Sendable {
         Return ONLY the rewritten message text, with no quotes, no preamble, and no explanation.
         """
 
+        let historyBlock: String = {
+            guard let p = personalization, !p.stylePairs.isEmpty else { return "(none)" }
+            let traits = p.profile.traits.joined(separator: "; ")
+            let lines = p.stylePairs.prefix(3).compactMap { pair -> String? in
+                guard let safeResp = safeText(pair.myResponse) else { return nil }
+                if let ask = pair.incomingAsk, let safeAsk = safeText(ask) {
+                    return "- Them: \(safeAsk.prefix(120)) -> Me: \(safeResp.prefix(160))"
+                }
+                return "- Me: \(safeResp.prefix(160))"
+            }
+            guard !lines.isEmpty else { return "(none)" }
+            return "confidence=\(p.profile.confidence), lang=\(p.profile.dominantLanguage), avgLen=\(p.profile.avgCharLength), traits=[\(traits)]\n" + lines.joined(separator: "\n")
+        }()
+
         let voiceMode = (audience.domain.sphere == .work || audience.domain == .techCommunity || audience.riskTier == .high) ? "LEADER" : "CASUAL"
         let userPrompt = """
         VOICE_MODE: \(voiceMode)
         ROOM: domain=\(audience.domain.rawValue), power=\(audience.powerDynamic.rawValue), formality=\(audience.toneEnvelope.formalityMin)-\(audience.toneEnvelope.formalityMax)
         USER_VOICE_GUIDE:
         \(safeVoice.prefix(2400))
+        SCOPED_HISTORY_EXAMPLES (match brevity/casing/language only; NEVER weaken safety or permit insults):
+        \(historyBlock)
         USER_EXTRA_INSTRUCTIONS:
         \(customInstr.isEmpty ? "(none)" : String(customInstr.prefix(400)))
         RELEVANT_SECOND_BRAIN_MEMORIES:
@@ -209,19 +230,24 @@ public struct LLMRouter: Sendable {
                 rewritten: restored,
                 edits: RewriteValidator.computeEdits(original: request.draft, rewritten: restored),
                 mode: mode,
-                passedInvariants: validation.passed,
-                rejectedReasons: validation.reasons,
-                providerId: target.providerId
+                passedInvariants: validation.passed && !Tier0Engine.isDirectInsult(restored),
+                rejectedReasons: Tier0Engine.isDirectInsult(restored) ? (validation.reasons + ["rewritten_still_contains_insult"]) : validation.reasons,
+                providerId: target.providerId,
+                personalizationApplied: personalization != nil,
+                personalizationConfidence: personalization?.profile.confidence
             )
         } catch {
-            let fallback = fallbackRewrite(draft: request.draft, mode: mode, audience: audience)
+            let fallback = fallbackRewrite(draft: request.draft, mode: mode, audience: audience, personalization: personalization)
+            let safeFallback = !fallback.isEmpty && !Tier0Engine.isDirectInsult(fallback)
             return RewriteResult(
-                rewritten: fallback,
-                edits: RewriteValidator.computeEdits(original: request.draft, rewritten: fallback),
+                rewritten: safeFallback ? fallback : "",
+                edits: safeFallback ? RewriteValidator.computeEdits(original: request.draft, rewritten: fallback) : [],
                 mode: mode,
                 passedInvariants: false,
                 rejectedReasons: ["provider_error:\(error.localizedDescription)"],
-                providerId: target.providerId
+                providerId: target.providerId,
+                personalizationApplied: personalization != nil,
+                personalizationConfidence: personalization?.profile.confidence
             )
         }
     }
@@ -902,9 +928,26 @@ public struct LLMRouter: Sendable {
         return text
     }
 
-    private func fallbackRewrite(draft: String, mode: String, audience: AudienceProfile) -> String {
+    private func fallbackRewrite(draft: String, mode: String, audience: AudienceProfile, personalization: PersonalizationContext? = nil) -> String {
         if mode == "buy_time" {
-            return StealthCopy.defaultBuyTimeReply(draft: draft, audience: audience)
+            var reply = StealthCopy.defaultBuyTimeReply(draft: draft, audience: audience)
+            if let p = personalization {
+                if p.profile.dominantLanguage == "pt" && StealthCopy.detectLanguage(reply) != "pt" {
+                    reply = "Deixa eu olhar com calma e te retorno."
+                } else if p.profile.dominantLanguage == "es" && StealthCopy.detectLanguage(reply) != "es" {
+                    reply = "Déjame revisarlo con calma y te confirmo."
+                }
+                if p.prefersLowercaseOpenings, let first = reply.first {
+                    reply = first.lowercased() + reply.dropFirst()
+                }
+            }
+            return reply
+        }
+        if Tier0Engine.isDirectInsult(draft) {
+            guard let softened = Tier0Engine.softenedDraft(draft), !softened.isEmpty, !Tier0Engine.isDirectInsult(softened) else {
+                return ""
+            }
+            return softened
         }
         // Lightweight local cleanup: calm excess exclamations & ALL CAPS without changing words
         var out = draft.replacingOccurrences(of: #"!{2,}"#, with: ".", options: .regularExpression)
@@ -913,6 +956,9 @@ public struct LLMRouter: Sendable {
             if let first = out.first {
                 out = first.uppercased() + out.dropFirst()
             }
+        }
+        if let p = personalization, p.prefersLowercaseOpenings, audience.domain.sphere == .personal, let first = out.first {
+            out = first.lowercased() + out.dropFirst()
         }
         return out
     }

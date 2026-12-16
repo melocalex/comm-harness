@@ -68,6 +68,21 @@ async function fetchLocalBridge(path, method = "GET", body = null) {
     } catch {
       json = { raw: text };
     }
+    if (res.ok && json && typeof json.stealthMode === "boolean" && typeof json.stealthModeChangedAt === "string") {
+      try {
+        const stored = await chrome.storage.local.get(["lastMacStealthAt", "stealthMode"]);
+        if (path === "/v1/mode") {
+          await chrome.storage.local.set({ lastMacStealthAt: json.stealthModeChangedAt });
+        } else if (stored.lastMacStealthAt !== json.stealthModeChangedAt) {
+          const next = { lastMacStealthAt: json.stealthModeChangedAt };
+          // Propagate Mac Stealth transitions to all open tabs immediately
+          if (Boolean(stored.stealthMode) !== json.stealthMode) {
+            next.stealthMode = json.stealthMode;
+          }
+          await chrome.storage.local.set(next);
+        }
+      } catch {}
+    }
     return {
       ok: res.ok,
       status: res.status,

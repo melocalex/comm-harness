@@ -2,6 +2,7 @@ import Foundation
 
 public struct HarnessRuntimeState: Codable, Sendable {
     public var stealthMode: Bool
+    public var stealthModeChangedAt: Date?
     public var panicMode: Bool
     public var burstEnabled: Bool
     public var decisionHelperEnabled: Bool
@@ -29,20 +30,23 @@ public actor HarnessEngine {
     private var config: AppConfig
     private var vault: SecondBrainVault
     private var rag: SecondBrainRAG
+    private let historyStore: LocalHistoryStore?
     private let tier0: Tier0Engine
     private let llm: LLMRouter
 
+    private var stealthModeChangedAt: Date = Date()
     private var panicMode: Bool = false
     private var pausedUntil: [String: Date] = [:] // per conversation, auto-expires (never disables C3)
     private var parkedDrafts: [String: ParkedDraft] = [:] // RAM-only, 15-min TTL after park expires
 
-    public init(configStore: ConfigStore = ConfigStore(), vault: SecondBrainVault? = nil) {
+    public init(configStore: ConfigStore = ConfigStore(), vault: SecondBrainVault? = nil, historyStore: LocalHistoryStore? = nil) {
         self.configStore = configStore
         let loaded = configStore.loadConfig()
         self.config = loaded
         let v = vault ?? SecondBrainVault(vaultPath: loaded.vaultPath)
         self.vault = v
         self.rag = SecondBrainRAG(vault: v)
+        self.historyStore = historyStore ?? (try? LocalHistoryStore())
         self.tier0 = Tier0Engine()
         self.llm = LLMRouter()
     }
@@ -67,6 +71,7 @@ public actor HarnessEngine {
         let profiles = vault.loadProfiles()
         return HarnessRuntimeState(
             stealthMode: config.stealthMode,
+            stealthModeChangedAt: stealthModeChangedAt,
             panicMode: panicMode,
             burstEnabled: config.burstEnabled,
             decisionHelperEnabled: config.decisionHelperEnabled,
@@ -82,6 +87,9 @@ public actor HarnessEngine {
     }
 
     public func setStealthMode(_ enabled: Bool) {
+        if config.stealthMode != enabled {
+            stealthModeChangedAt = Date()
+        }
         config.stealthMode = enabled
         try? configStore.saveConfig(config)
     }
@@ -344,13 +352,81 @@ public actor HarnessEngine {
         let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)
         let audience = resolver.resolve(request.conversation)
         let recalled = rag.search(query: request.draft, entityKey: request.conversation.entityKey, domain: audience.domain, limit: 4)
+        let personalization = resolvePersonalization(for: request.conversation, audience: audience, queryIncoming: request.window.last?.text ?? request.draft)
         return await llm.rewrite(
             request: request,
             audience: audience,
             memories: recalled,
             voiceGuide: vault.loadVoiceMarkdown(),
             mode: mode,
-            config: config
+            config: config,
+            personalization: personalization
+        )
+    }
+
+    public func resolvePersonalization(
+        for conversation: ConversationRef,
+        audience: AudienceProfile,
+        queryIncoming: String
+    ) -> PersonalizationContext? {
+        guard let historyStore else { return nil }
+        let scope: AccountIsolationScope = audience.domain.sphere == .work ? .work : .personal
+        let visibility: ConversationVisibility = {
+            if conversation.platform == .other {
+                return conversation.kind == .dm ? .emailDirect : .emailGroup
+            }
+            switch conversation.kind {
+            case .dm:
+                return .privateDM
+            case .group, .channel:
+                return audience.domain == .workClient ? .externalGroup : .internalGroup
+            }
+        }()
+        return historyStore.resolveScopedPersonalization(
+            platform: conversation.platform,
+            workspace: conversation.workspace,
+            conversationId: conversation.conversationId,
+            conversationTitle: conversation.title,
+            scope: scope,
+            visibility: visibility,
+            queryIncoming: queryIncoming,
+            limit: 3
+        )
+    }
+
+    /// Inspectable, reversible learning from an accepted rewrite (skipped in Stealth mode).
+    public func recordAcceptedRewrite(
+        conversation: ConversationRef,
+        originalDraft: String,
+        acceptedText: String
+    ) {
+        guard !config.stealthMode, let historyStore else { return }
+        let resolver = AudienceResolver(profiles: vault.loadProfiles(), defaultWorkPrivacyBand: config.workPrivacyBand)
+        let audience = resolver.resolve(conversation)
+        let scope: AccountIsolationScope = audience.domain.sphere == .work ? .work : .personal
+        let source: HistorySourceKind = {
+            switch conversation.platform {
+            case .slack: return .slackExport
+            case .whatsapp: return .whatsappTxt
+            case .telegram: return .telegramJson
+            case .other: return .gmailMbox
+            case .discord: return .slackExport
+            }
+        }()
+        let visibility: ConversationVisibility = conversation.kind == .dm
+            ? .privateDM
+            : (audience.domain == .workClient ? .externalGroup : .internalGroup)
+        let acct = "\(source.rawValue)/\(scope.rawValue)/\((conversation.workspace ?? "default").lowercased())"
+        let lang = StealthCopy.detectLanguage(acceptedText)
+        _ = try? historyStore.recordAcceptedSuggestion(
+            source: source,
+            accountId: acct,
+            scope: scope,
+            conversationId: conversation.conversationId,
+            conversationTitle: conversation.title,
+            visibility: visibility,
+            acceptedText: acceptedText,
+            language: lang
         )
     }
 

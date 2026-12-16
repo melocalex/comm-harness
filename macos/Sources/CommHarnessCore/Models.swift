@@ -537,6 +537,8 @@ public struct RewriteResult: Codable, Sendable, Equatable {
     public var passedInvariants: Bool
     public var rejectedReasons: [String]
     public var providerId: String
+    public var personalizationApplied: Bool?
+    public var personalizationConfidence: String?
 
     public init(
         rewritten: String,
@@ -544,7 +546,9 @@ public struct RewriteResult: Codable, Sendable, Equatable {
         mode: String,
         passedInvariants: Bool,
         rejectedReasons: [String] = [],
-        providerId: String
+        providerId: String,
+        personalizationApplied: Bool? = nil,
+        personalizationConfidence: String? = nil
     ) {
         self.rewritten = rewritten
         self.edits = edits
@@ -552,6 +556,8 @@ public struct RewriteResult: Codable, Sendable, Equatable {
         self.passedInvariants = passedInvariants
         self.rejectedReasons = rejectedReasons
         self.providerId = providerId
+        self.personalizationApplied = personalizationApplied
+        self.personalizationConfidence = personalizationConfidence
     }
 }
 

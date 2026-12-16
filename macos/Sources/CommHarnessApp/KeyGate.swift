@@ -170,15 +170,33 @@ public final class KeyGate: @unchecked Sendable {
             lock.lock()
             var policy = _policy
             let checking = !_panic && _activeInSupportedApp
+            let now = Date()
+            _recentReturnTimes = _recentReturnTimes.filter { now.timeIntervalSince($0) <= 30.0 }
+            let recentCount = _recentReturnTimes.count
             lock.unlock()
             if checking && isSlackSendButton(event.location) {
                 if let syncCheck = onSyncReturnCheck, let livePolicy = syncCheck() {
                     policy = livePolicy
+                } else if policy == .pass && recentCount >= 2 {
+                    let cb = onBurstHeld
+                    DispatchQueue.main.async { cb?() }
+                    return nil
                 }
-                if policy == .interceptPanel || policy == .interceptHardC3 {
+                switch policy {
+                case .interceptPanel, .interceptHardC3:
                     let cb = onReturnIntercepted
                     DispatchQueue.main.async { cb?(policy) }
                     return nil
+                case .holdBurstNewline:
+                    let cb = onBurstHeld
+                    DispatchQueue.main.async { cb?() }
+                    return nil
+                case .pass:
+                    lock.lock()
+                    _recentReturnTimes.append(now)
+                    lock.unlock()
+                    let cb = onReturnPassed
+                    DispatchQueue.main.async { cb?() }
                 }
             }
             return Unmanaged.passUnretained(event)
@@ -231,12 +249,13 @@ public final class KeyGate: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        // Return / Enter key (36 = Return, 76 = Numpad Enter) without Shift/Ctrl/Opt/Cmd
+        // Return / Enter key (36 = Return, 76 = Numpad Enter): intercept plain Return AND Cmd+Return (Slack send shortcut)
         guard keyCode == 36 || keyCode == 76 else {
             return Unmanaged.passUnretained(event)
         }
         let isPlainReturn = !flags.contains(.maskShift) && !flags.contains(.maskControl) && !flags.contains(.maskAlternate) && !flags.contains(.maskCommand)
-        guard isPlainReturn else {
+        let isCmdReturn = flags.contains(.maskCommand) && !flags.contains(.maskShift) && !flags.contains(.maskControl) && !flags.contains(.maskAlternate)
+        guard isPlainReturn || isCmdReturn else {
             return Unmanaged.passUnretained(event)
         }
 
@@ -297,33 +316,6 @@ public final class KeyGate: @unchecked Sendable {
             let cb = onReturnIntercepted
             DispatchQueue.main.async { cb?(policy) }
             return nil
-        }
-    }
-
-    /// Injects a clean Return keystroke tagged with 0xC044 (ignored by our own tap) after async AI clearance passes.
-    public func postVerifiedReturn() {
-        let src = CGEventSource(stateID: .hidSystemState)
-        if let down = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true) {
-            down.setIntegerValueField(.eventSourceUserData, value: 0xC044)
-            down.post(tap: .cgSessionEventTap)
-        }
-        if let up = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
-            up.setIntegerValueField(.eventSourceUserData, value: 0xC044)
-            up.post(tap: .cgSessionEventTap)
-        }
-    }
-
-    private func injectShiftReturn() {
-        let src = CGEventSource(stateID: .hidSystemState)
-        if let down = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true) {
-            down.flags = .maskShift
-            down.setIntegerValueField(.eventSourceUserData, value: 0xC044)
-            down.post(tap: .cgSessionEventTap)
-        }
-        if let up = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) {
-            up.flags = .maskShift
-            up.setIntegerValueField(.eventSourceUserData, value: 0xC044)
-            up.post(tap: .cgSessionEventTap)
         }
     }
 }

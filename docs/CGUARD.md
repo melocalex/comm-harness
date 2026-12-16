@@ -99,14 +99,14 @@ Keep the normal keyboard for everyday suggestions. For a stronger hold, use a pr
 
 Local spelling and insult checks run in the browser. On the three supported chat sites, a configured bridge can also pass draft text and recent messages to the Mac, including for proactive room summaries. Depending on settings, model requests can leave the device. The Android helper can use a Mac or a configured provider. Local OCR alone is not a guarantee that all later processing stays local.
 
-**Last verified (Milestones M0–M5 complete on synthetic fixtures):**
-- **Packaged Chrome Extension (MV3) — Slack Web (`packaged-slack.e2e.mjs`):** **fixture-tested** (9/9 passed loading real built `extension/dist/unpacked/` in Chromium for Testing with service worker, storage, popup, and consolidated single-owner `review-panel.js`).
-- **Packaged Chrome Extension (MV3) — 4 Surfaces (`m3-full-surfaces.e2e.mjs` + `review.browser.mjs`):** **fixture-tested** (4/4 surfaces passed: Slack Web Question Navigation + Mei correction + External Guest/Broadcast hold; Telegram Web Spanish decision pressure & buy-time; Gmail external criticism + preserved `.gmail_signature` + plain Enter newline + secret leak hold; WhatsApp Web PT-BR quick replies + insult hold).
-- **Extension Unit, Policy, 9A/9B, Group, Conflict, Confidentiality & Opt-in Extra-Site Tests:** **12/12 passed** (`policy-v1.json`, `core-fallback.test.mjs`, `m3-modules.test.mjs`, `m5-extra-sites.test.mjs`; deterministic local review p95 < 50 ms).
-- **Native macOS Swift Core & App (`swift test --package-path macos`):** **19/19 passed** (includes M1 4-format local history imports + encrypted AES-256-GCM store, M2 read-only Slack/Gmail connectors + audience verifier, M4 synthetic full-day inbox/contradictions/E2EE sync resume/weekly review, and Vision OCR tests).
-- **Blind E2EE Sync Server (`sync-server/`):** **1/1 passed** (`node --test`).
-- **Android Kotlin (`./gradlew testDebugUnitTest assembleDebug`):** **fixture/unit-tested + APK built** (`ProtectedDraftActivity.kt`, `WaitReminderReceiver.kt`, `PolicyAndCryptoTest.kt`, `android/app/build/outputs/apk/debug/app-debug.apk`).
-- **Live macOS Slack Desktop Status (read-only diagnosis — `/Applications/CGuard.app` untouched):** **Unavailable / unprotected.** Running `/Applications/CGuard.app` (`com.commharness.cguard`, ad-hoc signed, `0 valid identities found` in Keychain) reports `accessibilityGranted: false`, `keyGateRunning: false`, `screenRecordingGranted: false` via `/v1/live/active`. New release build is staged separately at `macos/build/CGuard-staged.app`.
+**Last verified (`codex/stealth-review` — P0/P1 audit & hardening pass):**
+- **Packaged Chrome Extension (MV3) — Slack Web (`packaged-slack.e2e.mjs`):** **fixture-tested** (9/9 + Stealth regression passed loading built `extension/dist/unpacked/` in Chromium for Testing; includes Mac↔Browser Stealth sync via `stealthModeChangedAt`).
+- **Packaged Chrome Extension (MV3) — 4 Surfaces (`m3-full-surfaces.e2e.mjs` + `review.browser.mjs`):** **fixture-tested** (4/4 surfaces passed).
+- **Extension Unit, Policy, 9A/9B, Group, Conflict, Confidentiality Tests:** **13/13 passed** (`npm run verify`; deterministic local review p95 < 50 ms).
+- **Native macOS Swift Core & App (`swift test --package-path macos`):** **23/23 passed** (adds end-to-end scoped personalization from `LocalHistoryStore` into `HarnessEngine.rewrite()` with zero cross-visibility leakage, reversible accepted-rewrite learning, Stealth skip, and bare-profanity fallback rejection).
+- **Android Helper (`android/` — `./gradlew :app:testDebugUnitTest :app:assembleDebug`):** **unit-tested + APK built** (`android/app/build/outputs/apk/debug/app-debug.apk`).
+- **Android CGuard Keyboard (`cguard-keyboard/` — HeliBoard fork):** **6/6 CGuard unit tests passed + APK built** (`app/build/outputs/apk/debugNoMinify/CGuardKeyboard_4.3-beta2-debugNoMinify.apk`; AlarmManager process-death-safe `CGuardWaitReminderReceiver` with `VISIBILITY_PRIVATE`).
+- **Live macOS Slack Desktop & Physical Android Status:** **Unverified live on this branch** — release bundle built at `macos/build/CGuard.app` (ad-hoc signed; active `/Applications/CGuard.app` preserved). Real-world Slack Desktop and physical S22 Ultra QA remain required before claiming production enforcement.
 
 ### Per-Platform Verification & Capability Matrix (Section 14)
 

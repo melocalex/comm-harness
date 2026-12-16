@@ -267,4 +267,131 @@ final class HistoryPersonalizationTests: XCTestCase {
         XCTAssertTrue(reloaded.allMessages(accountId: "wa-personal").isEmpty)
         XCTAssertEqual(reloaded.allMessages(accountId: "slack-work").count, 4)
     }
+
+    func testEndToEndScopedPersonalizationSafetyInvariantsAndReversibleLearning() async throws {
+        let histDir = try makeTempDir()
+        let cfgDir = try makeTempDir()
+        let vaultDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: histDir)
+            try? FileManager.default.removeItem(at: cfgDir)
+            try? FileManager.default.removeItem(at: vaultDir)
+        }
+
+        let store = try LocalHistoryStore(storeDirectory: histDir)
+        let workId = ConfirmedSelfIdentity(
+            source: .slackExport,
+            accountId: "slack_export/work/cdxpay",
+            scope: .work,
+            selfUserIds: ["U_ALEX"]
+        )
+        let dmJSON = """
+        [
+          {"type":"message","user":"U_RAVEN","text":"consegue subir o PR #70 hoje?","ts":"1710010000.000100"},
+          {"type":"message","user":"U_ALEX","text":"to revisando os testes aqui, ja te mando o link","ts":"1710010050.000100"},
+          {"type":"message","user":"U_RAVEN","text":"e o deploy da foundation?","ts":"1710010200.000100"},
+          {"type":"message","user":"U_ALEX","text":"vou validar staging primeiro e te aviso","ts":"1710010260.000100"},
+          {"type":"message","user":"U_RAVEN","text":"consegue confirmar o prazo?","ts":"1710010400.000100"},
+          {"type":"message","user":"U_ALEX","text":"deixa eu checar o escopo e ja retorno","ts":"1710010460.000100"}
+        ]
+        """.data(using: .utf8)!
+        _ = try store.commit(preview: try HistoryImportAdapters.parseSlackExportJSON(
+            data: dmJSON,
+            channelId: "cdxpay::raven",
+            channelName: "Raven",
+            visibility: .privateDM,
+            userMap: ["U_ALEX": "Alex", "U_RAVEN": "Raven"],
+            identity: workId
+        ))
+
+        let configStore = ConfigStore(configDirectory: cfgDir)
+        var cfg = configStore.loadConfig()
+        cfg.stealthMode = false
+        cfg.provider = .ollama
+        cfg.apiKey = ""
+        cfg.localFallbackURL = "" // Force deterministic local fallback path
+        cfg.vaultPath = vaultDir.path
+        try configStore.saveConfig(cfg)
+
+        let engine = HarnessEngine(configStore: configStore, vault: SecondBrainVault(vaultPath: vaultDir.path), historyStore: store)
+
+        // 1. Live rewrite for Raven DM in cdxpay automatically applies scoped PT-BR lowercase personalization
+        let ravenDM = ConversationRef(
+            platform: .slack,
+            workspace: "cdxpay",
+            conversationId: "cdxpay::raven",
+            title: "Raven",
+            kind: .dm
+        )
+        let buyTime = await engine.rewrite(
+            EvaluateRequest(conversation: ravenDM, draft: "fine I'll ship it all tonight", useLLM: false),
+            mode: "buy_time"
+        )
+        XCTAssertEqual(buyTime.personalizationApplied, true)
+        XCTAssertEqual(buyTime.personalizationConfidence, "medium")
+        XCTAssertTrue(buyTime.passedInvariants)
+        XCTAssertTrue(buyTime.rewritten.first?.isLowercase == true, "Expected lowercase opening from scoped history, got: \(buyTime.rewritten)")
+
+        // 2. Zero cross-visibility leakage: external client group with same workspace MUST NOT inherit Raven DM style
+        let externalClient = ConversationRef(
+            platform: .slack,
+            workspace: "cdxpay",
+            conversationId: "cdxpay::#client-alpha",
+            title: "#client-alpha",
+            kind: .channel
+        )
+        _ = try await engine.labelConversation(conversation: externalClient, digit: 2) // work_client -> externalGroup
+        let clientRewrite = await engine.rewrite(
+            EvaluateRequest(conversation: externalClient, draft: "I'll deliver it today", useLLM: false),
+            mode: "buy_time"
+        )
+        XCTAssertEqual(clientRewrite.personalizationApplied, false)
+
+        // 3. Familiarity NEVER weakens direct insult holds or lets fallback return an insult/profanity remnant
+        let insultDecision = await engine.evaluate(
+            EvaluateRequest(conversation: ravenDM, draft: "fuck uuu bitch", useLLM: false)
+        )
+        XCTAssertTrue(insultDecision.severity >= .c2)
+        XCTAssertTrue(insultDecision.action == .interceptPanel || insultDecision.action == .interceptHardC3)
+        let insultRewrite = await engine.rewrite(
+            EvaluateRequest(conversation: ravenDM, draft: "fuck uuu bitch", useLLM: false),
+            mode: "minimal_edit"
+        )
+        XCTAssertFalse(insultRewrite.passedInvariants)
+        XCTAssertTrue(insultRewrite.rewritten.isEmpty)
+
+        // 4. Inspectable, reversible learning from accepted rewrites (and skipped when Stealth is ON)
+        await engine.recordAcceptedRewrite(
+            conversation: ravenDM,
+            originalDraft: "yooooo raven terrible review are you retarded",
+            acceptedText: "raven, can we review the diff on PR #70 together?"
+        )
+        let learned = store.allMessages().filter { $0.provenance == "accepted_rewrite" }
+        XCTAssertEqual(learned.count, 1)
+        XCTAssertEqual(learned.first?.text, "raven, can we review the diff on PR #70 together?")
+
+        // Exclude reverses learning immediately
+        try store.setRejected(messageId: learned[0].id, rejected: true)
+        let afterExclude = store.retrieveStylePairs(
+            accountId: learned[0].accountId,
+            scope: .work,
+            conversationId: ravenDM.conversationId,
+            visibility: .privateDM,
+            queryIncoming: "PR #70"
+        )
+        XCTAssertFalse(afterExclude.contains { $0.messageId == learned[0].id })
+
+        // Stealth ON: recordAcceptedRewrite MUST NOT persist anything + stealthModeChangedAt updates
+        let beforeStealth = await engine.runtimeState().stealthModeChangedAt
+        await engine.setStealthMode(true)
+        let afterStealth = await engine.runtimeState()
+        XCTAssertTrue(afterStealth.stealthMode)
+        XCTAssertNotEqual(afterStealth.stealthModeChangedAt, beforeStealth)
+        await engine.recordAcceptedRewrite(
+            conversation: ravenDM,
+            originalDraft: "test",
+            acceptedText: "private stealth rewrite should never be stored"
+        )
+        XCTAssertFalse(store.allMessages().contains { $0.text.contains("private stealth rewrite") })
+    }
 }

@@ -136,16 +136,22 @@ public final class SlackAXAdapter: @unchecked Sendable {
         }
 
         // Verified Electron fallback (Slack Desktop contenteditable often rejects direct AXValue writes):
-        // Only runs after frontmost app + focused AXTextArea + original text were verified above, and restores clipboard!
+        // Marks pasteboard transient+concealed so clipboard managers ignore it, and always restores/clears afterward.
         let pasteboard = NSPasteboard.general
         let previousString = pasteboard.string(forType: .string)
         pasteboard.clearContents()
-        pasteboard.setString(newText, forType: .string)
+        let item = NSPasteboardItem()
+        item.setString(newText, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        pasteboard.writeObjects([item])
+        let expectedChangeCount = pasteboard.changeCount
         sendKeyStroke(keyCode: 0, flags: .maskCommand)  // Cmd+A
         sendKeyStroke(keyCode: 9, flags: .maskCommand)  // Cmd+V
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard pasteboard.changeCount == expectedChangeCount else { return }
+            pasteboard.clearContents()
             if let previousString {
-                pasteboard.clearContents()
                 pasteboard.setString(previousString, forType: .string)
             }
         }
@@ -266,6 +272,7 @@ public final class SlackAXAdapter: @unchecked Sendable {
         collect(focused, depth: 0)
         let joined = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if direct.isEmpty { return joined.isEmpty ? nil : joined }
+        if parts.count > 1 && joined.count > direct.count { return joined }
         return joined.hasPrefix(direct + "\n") ? joined : direct
     }
 

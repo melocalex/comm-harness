@@ -13,11 +13,12 @@ public struct Tier0Output: Sendable {
 /// Fast (< 1ms) deterministic rules: Burst Buffer, Hard Blocklist (C3), Register, Timing, Risky Attachment, and Decision Pressure.
 public final class Tier0Engine: @unchecked Sendable {
     private static let directInsultPatterns: [String] = [
+        // Direct imperative profanity attacks first so "fuck u bitch" strips "fuck u" + "bitch" completely (never leaving "fuck")
+        #"(?i)\b(?:fuck\s+(?:you|u+|off)|go\s+fuck\s+yourself|shut\s+the\s+fuck\s+up|stfu)\b"#,
         // Direct address & compound insult chains (English)
         #"(?i)\b(?:you|u|you're|you’re|you\s+are|ur)\s+(?:(?:a|an|such|so|fucking|fuckin|fuck\s+ass|prick\s+ass|dumb\s+ass|piece\s+of|absolute|total|stupid|little|prick|ass)\s+)*(?:prick|asshole|idiot|moron|dickhead|jerk|bitch|bictch|bicht|bich|clown|loser|trash|scum|bastard|retard|retarded|dumbass|dipshit|motherfucker|cunt)(?:\s+(?:ass|bitch|bictch|prick|idiot|retard|retarded))*\b"#,
         // Interrogative attacks ("are you retarded", "are you fucking stupid", "what is wrong with you")
         #"(?i)\b(?:are\s+(?:you|u)|r\s+u)\s+(?:fucking\s+|fuckin\s+|actually\s+|seriously\s+|really\s+)?(?:retarded|retard|stupid|dumb|crazy|insane|braindead|blind|useless|incompetent|an?\s+idiot|an?\s+moron|a\s+joke)\b"#,
-        #"(?i)\b(?:fuck\s+(?:you|u|off)|go\s+fuck\s+yourself|shut\s+the\s+fuck\s+up|stfu)\b"#,
         // Stand-alone severe personal insults / slurs / typo stems (non-quoted)
         #"(?i)\b(?:retar[a-z]{0,5}|pedophil[a-z]{0,4}|bullshit|motherfucker|cunt|asshole|dickhead|dumbass|dipshit|bitch|bictch|bicht|bich|prick)\b"#,
         // Portuguese (PT-BR)
@@ -63,8 +64,10 @@ public final class Tier0Engine: @unchecked Sendable {
         }
         clean = clean.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
         let remaining = clean.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",!?")))
-        // Double-check the remaining text is itself completely free of insults
-        if remaining.isEmpty || isDirectInsult(remaining) {
+        // Double-check the remaining text is itself completely free of insults or bare leftover profanity
+        let bareProfanity: Set<String> = ["fuck", "fucking", "fuckin", "shit", "ass", "u", "you", "ur"]
+        let remWords = remaining.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+        if remaining.isEmpty || isDirectInsult(remaining) || (!remWords.isEmpty && remWords.allSatisfy { bareProfanity.contains($0) }) {
             return ""
         }
         // Preserve original greeting elongation (e.g. "yooooo raven") if only the insult suffix was stripped

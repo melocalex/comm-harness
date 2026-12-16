@@ -18,8 +18,11 @@ private final class DraftClearanceStore: @unchecked Sendable {
         }
     }
 
-    func setCleared(_ text: String) {
-        lock.withLock { clearedDraft = text }
+    func setCleared(_ text: String, editor: String) {
+        lock.withLock {
+            self.editor = editor
+            clearedDraft = text
+        }
     }
 
     func revokeClearedIfMatches(_ text: String) {
@@ -28,8 +31,9 @@ private final class DraftClearanceStore: @unchecked Sendable {
         }
     }
 
-    func armOverride(_ text: String, durationSeconds: TimeInterval = 8.0) {
+    func armOverride(_ text: String, editor: String, durationSeconds: TimeInterval = 8.0) {
         lock.withLock {
+            self.editor = editor
             overrideDraft = text
             overrideExpiresAt = Date().addingTimeInterval(durationSeconds)
         }
@@ -178,10 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return res.layout
             }
             b.onLiveStatusRequest = { [self] in
-                await MainActor.run {
+                let stealth = await self.engine.runtimeState().stealthMode
+                return await MainActor.run {
                     let axOk = self.axAdapter.isAccessibilityGranted(prompt: false)
                     let scrOk = self.screenAdapter.isScreenRecordingGranted()
-                    // Auto-start KeyGate if permission was just granted in System Settings
                     guard let snap = self.lastSnapshot else {
                         return LiveActiveStatus(
                             active: false,
@@ -192,19 +196,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             screenRecordingGranted: scrOk,
                             keyGateRunning: self.keyGate.isRunning,
                             decision: nil,
-                            proactiveBrief: self.lastProactiveBrief
+                            proactiveBrief: stealth ? nil : self.lastProactiveBrief
                         )
                     }
                     return LiveActiveStatus(
                         active: true,
-                        appName: snap.platform.rawValue,
-                        roomTitle: snap.windowTitle,
-                        draftText: snap.draftText,
+                        appName: stealth ? "" : snap.platform.rawValue,
+                        roomTitle: stealth ? "" : snap.windowTitle,
+                        draftText: stealth ? "" : snap.draftText,
                         accessibilityGranted: axOk,
                         screenRecordingGranted: scrOk,
                         keyGateRunning: self.keyGate.isRunning,
-                        decision: snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self.lastDecision,
-                        proactiveBrief: self.lastProactiveBrief
+                        decision: (stealth || snap.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? nil : self.lastDecision,
+                        proactiveBrief: stealth ? nil : self.lastProactiveBrief
                     )
                 }
             }
@@ -274,21 +278,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let snap else { return }
                 self.lastSnapshot = snap
                 let ref = snap.toConversationRef()
+                let isStealth = await self.engine.runtimeState().stealthMode
                 let burstDecision = EvaluationDecision(
                     verdict: .yellow,
                     severity: .c2,
                     action: .holdBurstNewline,
-                    reasons: [ReasonFinding(code: .burstN, detail: "Burst · 3+ msgs in 30s")],
+                    reasons: [ReasonFinding(code: .burstN, detail: isStealth ? "Pause" : "Burst · 3+ msgs in 30s")],
                     roomHeat: .warm,
                     myUnansweredCount: 3,
-                    audience: AudienceProfile(key: ref.entityKey, displayName: ref.title, domain: .workInternal),
+                    audience: AudienceProfile(key: ref.entityKey, displayName: isStealth ? "Chat" : ref.title, domain: .workInternal),
                     presentation: DisplayPresentation(
-                        stealthMode: await self.engine.runtimeState().stealthMode,
-                        dotStyle: "amber",
-                        chipText: "burst held",
-                        headline: "Hold on — burst blocked",
-                        subline: "Wait 5s and combine into one clear message.",
-                        audienceBadge: ref.title
+                        stealthMode: isStealth,
+                        dotStyle: isStealth ? "muted_alert" : "amber",
+                        chipText: isStealth ? "·" : "burst held",
+                        headline: isStealth ? "Review before sending" : "Hold on — burst blocked",
+                        subline: isStealth ? "Pause before sending." : "Wait 5s and combine into one clear message.",
+                        audienceBadge: isStealth ? "·" : ref.title
                     ),
                     cooldownSeconds: 5,
                     evaluatedByLLM: false
@@ -363,7 +368,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if dec.action == .pass || dec.action == .warnChip {
                     // Never replay a delayed Return into a potentially different editor.
-                    self.clearance.setCleared(draft)
+                    self.clearance.setCleared(draft, editor: snap.editorKey)
                     self.overlay.hideAll()
                     self.keyGate.updateState(policy: .pass, activeInSupportedApp: true, isProcessingDraft: false)
                     self.overlay.showStatus("Checked · Send again to confirm", ready: true) {}
@@ -403,6 +408,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             self.lastEvaluatedDraft = ""
+            self.overlay.hideDetailPanel()
+            let ref = expected.toConversationRef()
+            let original = expected.draftText
+            Task {
+                await self.engine.recordAcceptedRewrite(conversation: ref, originalDraft: original, acceptedText: newText)
+            }
         }
 
         overlay.onRequestRewrite = { [weak self] mode in
@@ -428,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let expected = self.lastSnapshot, let live = self.axAdapter.readLiveDraftFast(),
                   live.key == expected.editorKey, live.text == expected.draftText, !live.text.isEmpty else { return }
             let exactDraft = live.text
-            self.clearance.armOverride(exactDraft, durationSeconds: 8.0)
+            self.clearance.armOverride(exactDraft, editor: live.key, durationSeconds: 8.0)
             self.keyGate.resetBurstWindow()
         }
     }
@@ -585,7 +596,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.lastDecision = decision
         viewModel?.activeDecision = decision
 
-        if decision.action == .interceptPanel || decision.action == .interceptHardC3 || decision.action == .holdBurstNewline {
+        if decision.action == .interceptPanel || decision.action == .interceptHardC3 || decision.action == .holdBurstNewline || decision.action == .offerWaitDecision {
             self.clearance.revokeClearedIfMatches(draft)
             let policy: KeyGate.ReturnPolicy = decision.action == .interceptHardC3 ? .interceptHardC3 : .interceptPanel
             keyGate.updateState(policy: policy, activeInSupportedApp: true, isProcessingDraft: false)
@@ -604,7 +615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Draft verified clean by Tier0 + Gemini -> mark cleared so pressing Return is 0ms instant!
-        self.clearance.setCleared(draft)
+        self.clearance.setCleared(draft, editor: snap.editorKey)
         overlay.hideDetailPanel()
         self.overlay.updateChip(decision: decision)
         keyGate.updateState(policy: .pass, activeInSupportedApp: true, isProcessingDraft: false)
